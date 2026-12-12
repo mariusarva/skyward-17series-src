@@ -1,0 +1,205 @@
+[device]
+codename = "pudding"
+brand = "Xiaomi"
+model = "Xiaomi 17"
+ab = true
+soc = { hans = "第五代骁龙®8至尊版移动平台", hant = "Snapdragon® 8 Elite Gen 5 行動平台", en = "Snapdragon® 8 Elite Gen 5 Mobile Platform" }
+os_version_prop = "ro.mi.os.version.incremental"
+
+[display]
+# persist.sys.miui_resolution in the odm partition's build.prop.
+width = 1220
+height = 2656
+density = 520
+
+[modules]
+sources = ["vendor_boot", "vendor_dlkm", "vendor", "system_dlkm"]
+# The touchscreen comes from two makers: Synaptics TouchComm and Novatek's
+# NT38773, both behind Xiaomi's touch layer. The phone's own modules.load
+# lists both drivers, and only the one whose controller is fitted finds it.
+# The eSE is ST54 behind stm_st54se_gpio; without it the secure element
+# never appears, OMAPI spins, and the Thales weaver registers nothing, so
+# the key service has no way to the slot a user's secret lives in.
+load = ["synaptics_tcm2", "nt38773_touch", "stm_nfc_i2c", "stm_st54se_gpio"]
+
+# As on the 17 Ultra, the controller comes back from its reset sending raw
+# frames for /odm/lib64/libtouchreport.so, which a recovery runs none of;
+# told through Xiaomi's touch layer, the driver has it report positions.
+# That is known of the Synaptics controller; whether Novatek's answers the
+# same switch is not yet tried.
+[touch]
+writes = [{ path = "/sys/class/touch/touch_dev/enable_touch_raw", value = "0" }]
+
+# The firmware of the WLAN chip is on the modem partition, which the phone
+# mounts at /vendor/firmware_mnt and its own recovery leaves unmounted.
+[firmware]
+partition = "modem"
+
+# The persist partition, which the phone mounts at /mnt/vendor/persist and
+# its own recovery leaves unmounted. The WLAN's MAC address is there.
+[partitions]
+mounted = ["persist"]
+
+# Its stock recovery leaves out libsysutils and libcap, which the
+# recovery's own logd loads, as the 17 Ultra's does.
+[logd]
+libraries = ["/mnt/system/system/lib64/libsysutils.so", "/mnt/system/system/lib64/libcap.so"]
+
+# What the phone's own init runs once the system has finished starting, as
+# kernel-post-boot in /vendor/etc/init/hw/init.qti.kernel.rc. The kernel
+# starts both CPU clusters on the performance governor, which holds them at
+# their highest clock, and Qualcomm's idle driver keeps idle CPUs from
+# powering down until it is told otherwise; the script hands the clusters
+# to WALT, lets idle CPUs power down and sets how the memory bus scales.
+# Without it the CPUs stay at their highest clock and voltage even while
+# idle, and the phone slowly heats up.
+[[service]]
+path = "/vendor/bin/sh"
+args = ["/vendor/bin/init.kernel.post_boot.sh"]
+libraries = ["/system/lib64", "/vendor/lib64"]
+oneshot = true
+user = "root"
+groups = ["root", "system", "wakelock", "graphics"]
+
+# WLAN: Qualcomm's Peach on PCIe (qcom,cnss-peach in its dtbo), as on the
+# 17 Ultra, whose vendor partition this phone shares file for file but for
+# its build properties and two radio libraries.
+[wlan]
+modules = ["rfkill", "qca_cld3_peach_v2"]
+writes = [{ path = "/sys/kernel/cnss/fs_ready", value = "1" }]
+interface = "wlan0"
+supplicant = "/vendor/bin/hw/wpa_supplicant"
+libraries = ["/system/lib64", "/vendor/lib64"]
+service = "android.hardware.wifi.supplicant.ISupplicant/default"
+probe = "http://connect.rom.miui.com/generate_204"
+
+# The update server the stock updater of the Chinese system asks.
+[update]
+server = "https://update.miui.com/updates/miotaV3.php"
+
+# The stock build the recovery is made on: the Chinese system's OS4.0.4.0,
+# whose full update package on the phone maker's own download server holds
+# the recovery partition the recovery is built on top of.
+[stock]
+version = "OS4.0.4.0.XPCCNXM"
+package = "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS4.0.4.0.XPCCNXM/pudding-ota_full-OS4.0.4.0.XPCCNXM-user-17.0-765add1abb.zip"
+recovery = "c9e8158ed7367fcded4f8175e3c8cd017688e4c40c11a2b620082008d27ae151"
+
+# qcom-hv-haptics (qcom,hv-haptics in its dtbo), with the click made from
+# samples at the motor's resonant frequency as on the 17 Ultra. The
+# strengths are the 17 Ultra's, which were felt on that phone's motor.
+[haptics]
+resonance = "/sys/class/qcom-haptics/lra_frequency_hz"
+strength = { lightest = 0.25, strongest = 0.75 }
+
+# The secure world's own programs, in the order the chain needs them:
+# qseecomd first (it registers the listener the secure world's apps come
+# through), then the key service, then what checks a screen lock, then the
+# weaver whose slots hold users' secrets, then the secure element HAL the
+# weaver reaches the eSE through, and se_omapi which carries its frames.
+# Every one of them is optional: a phone that lacks one still starts.
+[[service]]
+path = "/sbin/qseecomd"
+libraries = ["/system/lib64", "/sbin", "/vendor/lib64", "/vendor/lib64/hw", "/odm/lib64", "/mnt/system/system/lib64"]
+user = "root"
+groups = ["root"]
+optional = true
+
+# Opens the secure world's apps to programs that speak to them the way
+# GlobalPlatform's TEE client does; they are loaded from the modem
+# partition that [firmware] mounts.
+[[service]]
+path = "/sbin/hlosminkdaemon"
+libraries = ["/system/lib64", "/sbin", "/vendor/lib64", "/vendor/lib64/hw", "/odm/lib64", "/mnt/system/system/lib64"]
+user = "root"
+groups = ["root"]
+optional = true
+
+# The only program that unwraps keys the phone bound to its hardware. One
+# key service also serves the secure clock and the shared secret here.
+[[service]]
+path = "/sbin/android.hardware.security.onekeymint-service-qti"
+libraries = ["/system/lib64", "/sbin", "/vendor/lib64", "/vendor/lib64/hw", "/odm/lib64", "/mnt/system/system/lib64"]
+registers = [
+    "android.hardware.security.keymint.IKeyMintDevice/default",
+    "android.hardware.security.keymint.IRemotelyProvisionedComponent/default",
+    "android.hardware.security.secureclock.ISecureClock/default",
+    "android.hardware.security.sharedsecret.ISharedSecret/default",
+]
+user = "root"
+groups = ["root"]
+optional = true
+
+# Checks what a user types at their screen lock and hands out the note the
+# key service wants before it uses a credential-guarded key.
+[[service]]
+path = "/sbin/android.hardware.gatekeeper-rust-service-qti"
+libraries = ["/system/lib64", "/sbin", "/vendor/lib64", "/vendor/lib64/hw", "/odm/lib64", "/mnt/system/system/lib64"]
+registers = ["android.hardware.gatekeeper.IGatekeeper/default"]
+user = "root"
+groups = ["root"]
+optional = true
+
+# pudding's eSE is ST54, so its weaver is Thales: the slots a user's secret
+# can be kept in live behind the secure element, and the weaver reaches them
+# through the secure element HAL and se_omapi below. Without the ST54 driver
+# loaded above, this one registers and answers nothing.
+[[service]]
+path = "/sbin/android.hardware.weaver-service.nxp-qti"
+libraries = ["/system/lib64", "/sbin", "/vendor/lib64", "/vendor/lib64/hw", "/odm/lib64", "/mnt/system/system/lib64"]
+registers = ["android.hardware.weaver.IWeaver/default"]
+user = "root"
+groups = ["root"]
+optional = true
+
+# The secure element HAL registers the embedded SE as eSE1, not the two SIM
+# ones: TWRP's recovery-device.xml declares eSE1, and without it the service
+# directory turns the HAL's addService away, which also kills the weaver's
+# transport and leaves /data locked.
+[[service]]
+path = "/sbin/android.hardware.secure_element-service.qti"
+libraries = ["/system/lib64", "/sbin", "/vendor/lib64", "/vendor/lib64/hw", "/odm/lib64", "/mnt/system/system/lib64"]
+registers = [
+    "android.hardware.secure_element.ISecureElement/SIM1",
+    "android.hardware.secure_element.ISecureElement/SIM2",
+    "android.hardware.secure_element.ISecureElement/eSE1",
+]
+user = "root"
+groups = ["root"]
+optional = true
+
+# The Thales weaver does not talk to the eSE itself: its transport asks the
+# service directory for the OMAPI service, opens the applet on one of its
+# readers, and sends its frames through that channel.
+[[service]]
+path = "/sbin/se_omapi"
+libraries = ["/system/lib64", "/sbin", "/vendor/lib64", "/vendor/lib64/hw", "/odm/lib64", "/mnt/system/system/lib64"]
+registers = ["android.se.omapi.ISecureElementService/default"]
+user = "root"
+groups = ["root"]
+optional = true
+
+# Boot control says which slot the bootloader starts next. It comes last:
+# the phone is usable without it.
+[[service]]
+path = "/sbin/android.hardware.boot-service.qti"
+libraries = ["/system/lib64", "/sbin", "/vendor/lib64", "/vendor/lib64/hw", "/odm/lib64", "/mnt/system/system/lib64"]
+registers = ["android.hardware.boot.IBootControl/default"]
+user = "root"
+groups = ["root"]
+optional = true
+
+# The baseband's settings with the phone's own identity, and the sensors'
+# calibration, which the phone's own recovery backs up too.
+[backup]
+efs = ["modemst1", "modemst2", "fsg", "fsc", "persist"]
+data_skipped = [
+    "vendor/tzstorage",
+    "vendor/qtee",
+    "vendor/mitee",
+    "vendor/goodix",
+    "vendor/fingerprint",
+    "vendor/fpdata",
+    "vendor/misc/mi_fp",
+]
+
