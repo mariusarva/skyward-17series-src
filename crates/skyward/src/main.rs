@@ -778,6 +778,25 @@ fn adopt_installed_version(props: &std::collections::HashMap<String, String>) ->
 /// goes on stays in misc until the work is done; any other is cleared at
 /// once, so that any reboot from here boots the system. Failures go to the
 /// kernel log and still end the process, which init then starts again.
+/// The configuration this phone is to be read as.
+///
+/// One image serves a whole series: the build carries a file for each of its
+/// phones beside the plain one, named after the SKU the bootloader reports
+/// (`skyward/device-pudding.toml` for `ro.boot.hardware.sku=pudding`). The
+/// plain `skyward/device.toml` is what is read when the SKU names none of
+/// them, so an image packed for one phone still starts on it, and a phone the
+/// build does not know is told so rather than read as another phone's.
+fn configuration() -> PathBuf {
+    let root = Path::new("/");
+    if let Some(sku) = skyward_sys::prop("ro.boot.hardware.sku").filter(|s| !s.trim().is_empty()) {
+        let named = root.join(format!("skyward/device-{}.toml", sku.trim()));
+        if named.exists() {
+            return named;
+        }
+    }
+    root.join(ramdisk::CONFIG)
+}
+
 fn recovery() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let run = || -> Result<()> {
@@ -810,7 +829,7 @@ fn recovery() -> Result<()> {
         if !request.work.lasts() {
             bcb::clear(&misc)?;
         }
-        let cfg = DeviceConfig::load(Path::new("/").join(ramdisk::CONFIG))?;
+        let cfg = DeviceConfig::load(&configuration())?;
         skyward_sys::kmsg(&format!(
             "{} {} recovery up, misc command {:?} args {:?}, asking for {:?}",
             cfg.device.codename,
