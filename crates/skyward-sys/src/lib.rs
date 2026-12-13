@@ -186,6 +186,14 @@ pub const RUN: &str = "/skyward/run";
 /// for as long as the phone stays in recovery.
 pub const LOG: &str = "/skyward/run/recovery.log";
 
+/// Where the same lines are kept so they outlive a start, on a partition the
+/// phone leaves unencrypted: the data partition is the one thing a recovery
+/// may not be able to open, and the log of why it did not open has to be
+/// readable before it does. The phone mounts persist at `/mnt/vendor/persist`
+/// and its own recovery leaves it unmounted, which the device configuration
+/// names; where it is not mounted this is not written.
+pub const LOG_ON_PERSIST: &str = "/mnt/vendor/persist/skyward/logs/live/recovery.log";
+
 /// The file [`kmsg`] writes its lines to as well, once [`keep_log`] opened
 /// it.
 static KEPT: OnceLock<Mutex<File>> = OnceLock::new();
@@ -199,8 +207,45 @@ static RUNS_AGAIN: OnceLock<bool> = OnceLock::new();
 pub fn keep_log(path: &Path) -> Result<()> {
     let again = path.exists();
     let file = OpenOptions::new().create(true).append(true).open(path).with_context(|| format!("open {}", path.display()))?;
+    PERSISTED.set(open_on_persist().map(Mutex::new)).ok();
     KEPT.set(Mutex::new(file)).map_err(|_| anyhow!("the log is kept in a file already"))?;
     RUNS_AGAIN.set(again).map_err(|_| anyhow!("the log is kept in a file already"))
+}
+
+/// A file on the partition the phone leaves unencrypted, so the lines outlive
+/// a start and can be read before the data partition opens. `None` where that
+/// partition is not mounted, which is how a phone without one is left.
+fn open_on_persist() -> Option<File> {
+    let path = Path::new(LOG_ON_PERSIST);
+    let dir = path.parent()?;
+    if !dir.exists() {
+        return None;
+    }
+    std::fs::create_dir_all(dir).ok()?;
+    OpenOptions::new().create(true).append(true).open(path).ok()
+}
+
+/// The file the same lines are kept in on the unencrypted partition, once
+/// [`keep_log`] opened it.
+static PERSISTED: OnceLock<Option<Mutex<File>>> = OnceLock::new();
+
+/// Where the lines written before the partition was mounted are held, so they
+/// reach the file on it once it is: the log of why a phone did not open is
+/// mostly written before anything is mounted.
+static EARLY: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Open the file on the unencrypted partition once it is mounted, and put in it
+/// the lines written before that.
+pub fn keep_log_on_persist() {
+    let opened = open_on_persist().map(|mut file| {
+        if let Ok(early) = EARLY.lock() {
+            for line in early.iter() {
+                let _ = writeln!(file, "{line}");
+            }
+        }
+        Mutex::new(file)
+    });
+    let _ = PERSISTED.set(opened);
 }
 
 /// Whether the recovery service runs again since the phone started, as the
@@ -234,6 +279,25 @@ pub fn kmsg(text: &str) -> Result<()> {
         }
         None => Ok(()),
     };
+    match PERSISTED.get() {
+        Some(Some(persisted)) => {
+            if let Ok(mut file) = persisted.lock() {
+                if let Ok(at) = since_boot() {
+                    let _ = writeln!(file, "[{:>12.6}] {text}", at.as_secs_f64());
+                }
+            }
+        }
+        Some(None) => {}
+        None => {
+            // Held until the partition is mounted, so nothing said before that
+            // is lost: a start that fails before then is what most needs it.
+            if let (Ok(at), Ok(mut early)) = (since_boot(), EARLY.lock()) {
+                if early.len() < 2000 {
+                    early.push(format!("[{:>12.6}] {text}", at.as_secs_f64()));
+                }
+            }
+        }
+    }
     let mut f = OpenOptions::new().write(true).open("/dev/kmsg")?;
     for record in written(text) {
         f.write_all(record.as_bytes())?;
