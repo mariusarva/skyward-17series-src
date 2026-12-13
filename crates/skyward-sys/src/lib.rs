@@ -207,7 +207,9 @@ static RUNS_AGAIN: OnceLock<bool> = OnceLock::new();
 pub fn keep_log(path: &Path) -> Result<()> {
     let again = path.exists();
     let file = OpenOptions::new().create(true).append(true).open(path).with_context(|| format!("open {}", path.display()))?;
-    PERSISTED.set(open_on_persist().map(Mutex::new)).ok();
+    // Left empty here on purpose: persist is not mounted this early, and a
+    // OnceLock cannot be filled twice, so the file is opened by
+    // keep_log_on_persist once the partition is there.
     KEPT.set(Mutex::new(file)).map_err(|_| anyhow!("the log is kept in a file already"))?;
     RUNS_AGAIN.set(again).map_err(|_| anyhow!("the log is kept in a file already"))
 }
@@ -225,9 +227,11 @@ fn open_on_persist() -> Option<File> {
     OpenOptions::new().create(true).append(true).open(path).ok()
 }
 
-/// The file the same lines are kept in on the unencrypted partition, once
-/// [`keep_log`] opened it.
-static PERSISTED: OnceLock<Option<Mutex<File>>> = OnceLock::new();
+/// The file the same lines are kept in on the unencrypted partition, filled in
+/// by [`keep_log_on_persist`] once that partition is mounted. A plain mutex
+/// rather than a OnceLock: the first attempt is made before anything is
+/// mounted, and a OnceLock would keep that empty answer for good.
+static PERSISTED: Mutex<Option<File>> = Mutex::new(None);
 
 /// Where the lines written before the partition was mounted are held, so they
 /// reach the file on it once it is: the log of why a phone did not open is
@@ -237,15 +241,23 @@ static EARLY: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Open the file on the unencrypted partition once it is mounted, and put in it
 /// the lines written before that.
 pub fn keep_log_on_persist() {
-    let opened = open_on_persist().map(|mut file| {
-        if let Ok(early) = EARLY.lock() {
-            for line in early.iter() {
-                let _ = writeln!(file, "{line}");
-            }
+    let Ok(mut kept) = PERSISTED.lock() else { return };
+    if kept.is_some() {
+        return;
+    }
+    let Some(mut file) = open_on_persist() else { return };
+    if let Ok(early) = EARLY.lock() {
+        for line in early.iter() {
+            let _ = writeln!(file, "{line}");
         }
-        Mutex::new(file)
-    });
-    let _ = PERSISTED.set(opened);
+    }
+    *kept = Some(file);
+    let _ = writeln!(file_again(&mut kept), "the log is kept on {} from here", LOG_ON_PERSIST);
+}
+
+/// The file again, once it has been written to through the guard.
+fn file_again(kept: &mut Option<File>) -> &mut File {
+    kept.as_mut().expect("just filled in")
 }
 
 /// Whether the recovery service runs again since the phone started, as the
@@ -279,22 +291,24 @@ pub fn kmsg(text: &str) -> Result<()> {
         }
         None => Ok(()),
     };
-    match PERSISTED.get() {
-        Some(Some(persisted)) => {
-            if let Ok(mut file) = persisted.lock() {
+    // Held until the partition is mounted, so nothing said before that is
+    // lost: a start that fails before then is what most needs it.
+    let wrote = match PERSISTED.lock() {
+        Ok(mut kept) => match kept.as_mut() {
+            Some(file) => {
                 if let Ok(at) = since_boot() {
                     let _ = writeln!(file, "[{:>12.6}] {text}", at.as_secs_f64());
                 }
+                true
             }
-        }
-        Some(None) => {}
-        None => {
-            // Held until the partition is mounted, so nothing said before that
-            // is lost: a start that fails before then is what most needs it.
-            if let (Ok(at), Ok(mut early)) = (since_boot(), EARLY.lock()) {
-                if early.len() < 2000 {
-                    early.push(format!("[{:>12.6}] {text}", at.as_secs_f64()));
-                }
+            None => false,
+        },
+        Err(_) => true,
+    };
+    if !wrote {
+        if let (Ok(at), Ok(mut early)) = (since_boot(), EARLY.lock()) {
+            if early.len() < 2000 {
+                early.push(format!("[{:>12.6}] {text}", at.as_secs_f64()));
             }
         }
     }
