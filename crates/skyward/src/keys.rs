@@ -204,7 +204,7 @@ mod tests {
         assert!(omapi_clash("/sbin/se_omapi", true));
         assert!(!omapi_clash("/sbin/se_omapi", false), "the vendor omapi is kept where the recovery serves nothing");
         assert!(!omapi_clash("/sbin/qseecomd", true));
-        let key_paths: Vec<String> = programs(&steps).iter().map(|p| p.service.path.clone()).collect();
+        let key_paths: Vec<String> = programs(&steps).iter().map(|p| p.path.clone()).collect();
         assert!(!keep_config_service("/sbin/se_omapi", &key_paths, true));
         assert!(keep_config_service("/sbin/se_omapi", &[], false));
         assert!(!keep_config_service("/sbin/qseecomd", &key_paths, false), "a program the keys' steps start is not started twice by the configuration");

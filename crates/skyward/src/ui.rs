@@ -4361,6 +4361,12 @@ impl Pages<'_> {
         Ok(())
     }
 
+/// The torch LED nodes, the one the phone's own camera lights first. On the
+/// 17 (pudding) that is `yellow:flash-0`; `white:flash-1` takes the same
+/// writes and answers flash_strobe 1 without driving any current, so it is
+/// only a second choice.
+const TORCH_LEDS: [&str; 2] = ["yellow:flash-0", "white:flash-1"];
+
 /// Where the LEDs are found: `/sys/class/leds`, or where a test puts them.
 fn led_root() -> std::path::PathBuf {
     #[cfg(test)]
@@ -4427,17 +4433,18 @@ fn torch_flash(led: &Path, on: bool) -> Result<()> {
 /// the light.
 fn torch(on: bool) -> Result<()> {
     let leds = Self::led_root();
-    let named = leds.join("white:flash-1");
-    let chosen = if named.join("brightness").exists() {
-        Some(named)
-    } else {
-        std::fs::read_dir(&leds).ok().and_then(|entries| {
-            entries.flatten().map(|entry| entry.path()).find(|path| {
-                let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-                (name.contains("flash") || name.contains("torch")) && path.join("brightness").exists()
+    let chosen = Self::TORCH_LEDS
+        .iter()
+        .map(|name| leds.join(name))
+        .find(|path| path.join("brightness").exists())
+        .or_else(|| {
+            std::fs::read_dir(&leds).ok().and_then(|entries| {
+                entries.flatten().map(|entry| entry.path()).find(|path| {
+                    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                    (name.contains("flash") || name.contains("torch")) && path.join("brightness").exists()
+                })
             })
-        })
-    };
+        });
     let chosen = match chosen {
         Some(chosen) => chosen,
         None => {
@@ -4695,24 +4702,47 @@ mod tests {
 
     static LED_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    /// LEDs under a folder of their own, each with the nodes the phone's flash has.
+    fn torch_led_named(tag: &str, names: &[&str], brightness: bool) -> std::path::PathBuf {
+        let base = std::env::temp_dir().join(format!("skyward-torch-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for name in names {
+            let led = base.join(name);
+            std::fs::create_dir_all(&led).unwrap();
+            if brightness {
+                std::fs::write(led.join("brightness"), "0").unwrap();
+            } else {
+                // A directory where the brightness node goes: writing it fails.
+                std::fs::create_dir_all(led.join("brightness")).unwrap();
+            }
+            std::fs::write(led.join("max_brightness"), "255").unwrap();
+            std::fs::write(led.join("flash_brightness"), "0").unwrap();
+            std::fs::write(led.join("max_flash_brightness"), "2000000").unwrap();
+            std::fs::write(led.join("flash_timeout"), "1280000").unwrap();
+            std::fs::write(led.join("flash_strobe"), "0").unwrap();
+        }
+        base
+    }
+
     /// A LED under a folder of its own, with the nodes the phone's flash has.
     fn torch_led(name: &str, brightness: bool) -> std::path::PathBuf {
-        let base = std::env::temp_dir().join(format!("skyward-torch-{name}-{}", std::process::id()));
+        torch_led_named(name, &["white:flash-1"], brightness)
+    }
+
+    #[test]
+    fn the_torch_lights_the_torch_led_before_the_white_flash_led() {
+        let _guard = LED_TEST.lock().unwrap();
+        let base = torch_led_named("choice", &["yellow:flash-0", "white:flash-1"], true);
+        let yellow = base.join("yellow:flash-0");
+        let white = base.join("white:flash-1");
+        *LED_ROOT.lock().unwrap() = Some(base.clone());
+        Pages::torch(true).unwrap();
+        assert_eq!(Pages::led_read(&yellow.join("brightness")).as_deref(), Some("255"));
+        assert_eq!(Pages::led_read(&white.join("brightness")).as_deref(), Some("0"), "the white flash LED is not the torch on the 17");
+        Pages::torch(false).unwrap();
+        assert_eq!(Pages::led_read(&yellow.join("brightness")).as_deref(), Some("0"));
+        *LED_ROOT.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(&base);
-        let led = base.join("white:flash-1");
-        std::fs::create_dir_all(&led).unwrap();
-        if brightness {
-            std::fs::write(led.join("brightness"), "0").unwrap();
-        } else {
-            // A directory where the brightness node goes: writing it fails.
-            std::fs::create_dir_all(led.join("brightness")).unwrap();
-        }
-        std::fs::write(led.join("max_brightness"), "255").unwrap();
-        std::fs::write(led.join("flash_brightness"), "0").unwrap();
-        std::fs::write(led.join("max_flash_brightness"), "2000000").unwrap();
-        std::fs::write(led.join("flash_timeout"), "1280000").unwrap();
-        std::fs::write(led.join("flash_strobe"), "0").unwrap();
-        base
     }
 
     #[test]
