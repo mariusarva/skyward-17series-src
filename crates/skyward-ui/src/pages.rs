@@ -1,12 +1,13 @@
 use crate::app::{
-    Action, BackupAt, BackupEnd, BackupField, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field, FileKind,
-    FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, Install, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log,
+    Action, AutoRoot, BackupAt, BackupEnd, BackupField, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field, FileKind,
+    FileOp, FileTask, Folder, Frame, FsAction, FsChoice, FsRow, Have, Hit, Install, JobEnd, Keep, KernelSuEnd, Keys, LeftOut, LeftOutWhy, Log,
     Menu, Missing, Part, Pick, Place, Region, Rows,
     Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
-    ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, LOGS, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, slider_place, starting,
+    ADDABLE, AOD_DATES, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, LOGS, MEDIA_PART, SCREEN_OFF, SORT_KEYS, TARGETS, TIME_ZONES,
+    UTC, WIPES, installs, listed, slider_place, starting,
 };
 use crate::canvas::Canvas;
-use crate::color::Rgba;
+use crate::color::{mix, Rgba};
 use crate::editor::{self, EditAct, EditPart, Under};
 use crate::files;
 use crate::fmt::{self, Verb};
@@ -18,7 +19,7 @@ use crate::term::{self, Term};
 use crate::texts;
 use crate::theme::Theme;
 use crate::icons::{self, Icon};
-use crate::widgets::{self, Caption, Detail, DockButton, Fact, Outline, Row, Spec, SystemCard, SystemMark, Tone, Trail};
+use crate::widgets::{self, Caption, Detail, DockButton, Outline, Row, SystemCard, SystemMark, Tone, Trail};
 use skyward_info::{DeviceInfo, VERSION};
 use skyward_install::{Outcome, Place as FlashPlace, Reflash, Refusal, Stage};
 use skyward_net::download::Progress;
@@ -73,11 +74,13 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::Mount => mount(cx),
         Screen::Install => install(cx),
         Screen::Choose(place) => choose(cx, place),
+        Screen::ChooseKo(place) => choose_ko(cx, place),
         Screen::Installing => installing(cx),
         Screen::About => about(cx),
         Screen::Specs => specs(cx),
         Screen::ScreenOff => screen_off(cx),
         Screen::Search => search(cx),
+        Screen::FileSearch => file_search(cx),
         Screen::Backup => backup(cx),
         Screen::Restore => restore(cx),
         Screen::RestoreBackup => restore_backup(cx),
@@ -97,6 +100,18 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::Language => language(cx),
         Screen::TimeZone => time_zone(cx),
         Screen::TimeZones(region) => time_zones(cx, region),
+        Screen::TimeFormat => time_format(cx),
+        Screen::AodDate => aod_date_page(cx),
+        Screen::FileSort => file_sort_page(cx),
+        Screen::Avb => avb_page(cx),
+        Screen::Root => root(cx),
+        Screen::KernelSu => kernel_su(cx),
+        Screen::KernelSuKmi => kernel_su_kmi(cx),
+        Screen::KernelSuModule => kernel_su_module(cx),
+        Screen::Magisk => magisk(cx),
+        Screen::Modules => modules(cx),
+        Screen::ModuleInfo => module_info(cx),
+        Screen::Output => output(cx),
         Screen::Logs => logs(cx),
         Screen::Update => update(cx),
         Screen::SkywardUpdate => skyward_update(cx),
@@ -104,11 +119,14 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::FontLicense => font_license(cx),
         Screen::Slot => slot(cx),
         Screen::Systems => systems(cx),
+        Screen::Theme => theme(cx),
+  Screen::Wallpaper => wallpaper(cx),
         Screen::Fastboot => fastboot(cx),
         Screen::Erase => erase(cx),
         Screen::CantStart => cant_start(cx),
         Screen::Unhandled => unhandled(cx),
         Screen::Rename => rename(cx),
+        Screen::Places => places(cx),
         Screen::NewFolder => new_folder(cx),
         Screen::NewFile => new_file(cx),
         Screen::Clash => clash(cx),
@@ -152,6 +170,9 @@ pub fn confirm_label(which: Confirm, s: &State) -> (&'static str, bool) {
         Confirm::RunScript => (confirm::INSTALL, true),
         Confirm::Merge => (confirm::MERGE, true),
         Confirm::Relabel => (confirm::FIX, true),
+        Confirm::Avb => (texts::local::AVB_WRITE, true),
+        Confirm::KernelSu => (texts::kernel_su::INSTALL, true),
+        Confirm::Magisk => (texts::magisk::INSTALL, true),
         Confirm::SwitchSystem => (confirm::SWITCH_AND_REBOOT, false),
         Confirm::RemoveSystem => (confirm::REMOVE, true),
         Confirm::InstallSystem => (confirm::INSTALL, false),
@@ -209,6 +230,171 @@ fn hits(rects: &[Rect], actions: &[Action]) -> Vec<Hit> {
 /// Recovery home, laid out like the Settings root: title, search, a device
 /// card, then grouped entries. The status bar carries the readings: the
 /// slot, the data partition's lock and the battery's temperature.
+/// The phone card at the top of home: the model, the build it runs, the
+/// battery and the room the data partition has left, with its bar.
+fn home_card(cx: &Ctx, c: &mut Canvas, top: f32, sub: &str) -> f32 {
+    let (t, i, l) = (cx.t, cx.info, cx.state.lang);
+    let m = &t.m;
+    let f = &cx.f;
+    let (x, inner) = (m.margin, m.inner);
+    let w = m.w as f32 - m.margin * 2.0;
+    let h = m.dp(134.0);
+    c.fill_round_rect(x, top, w, h, m.card_radius, t.pal.card);
+    c.text_top(&f.title, &i.model, x + inner, top + m.dp(18.0), m.dp(19.0), t.pal.text, Some(w - inner * 2.0 - m.dp(92.0)));
+    let version = format!("Skyward {VERSION}");
+    let vw = c.text_width(&f.body, &version, m.sub_px);
+    c.text_top(&f.body, &version, x + w - inner - vw, top + m.dp(24.0), m.sub_px, t.pal.subtitle, None);
+    c.text_top(&f.body, sub, x + inner, top + m.dp(46.0), m.sub_px, t.pal.subtitle, Some(w - inner * 2.0));
+
+    let mut y = top + m.dp(74.0);
+    if let Some(b) = &i.battery {
+        let ink = match b.level { 0..=19 => t.pal.danger, _ => t.pal.accent };
+        c.stroke_round_rect(x + inner, y + m.dp(1.0), m.dp(18.0), m.dp(9.0), m.dp(2.5), m.dp(1.6), ink);
+        c.fill_rect(x + inner + m.dp(19.0), y + m.dp(3.5), m.dp(2.0), m.dp(4.0), ink);
+        c.fill_rect(x + inner + m.dp(2.6), y + m.dp(2.6), m.dp(18.0) * (b.level as f32 / 100.0), m.dp(5.8), ink);
+        let lvl = format!("{}%", b.level);
+        c.text_top(&f.body, &lvl, x + inner + m.dp(26.0), y - m.dp(1.0), m.dp(14.0), t.pal.text, None);
+        let lw = c.text_width(&f.body, &lvl, m.dp(14.0));
+        c.text_top(&f.body, fmt::charge(l, b.charge), x + inner + m.dp(26.0) + lw + m.dp(8.0), y, m.sub_px, ink, None);
+        if let Some(temp) = b.temp {
+            let temp = fmt::celsius(temp);
+            let tw = c.text_width(&f.body, &temp, m.sub_px);
+            c.text_top(&f.body, &temp, x + w - inner - tw, y, m.sub_px, t.pal.subtitle, None);
+        }
+        y += m.dp(26.0);
+    }
+
+    c.text_top(&f.body, l.pick(crate::texts::specs::STORAGE), x + inner, y, m.sub_px, t.pal.subtitle, None);
+    if let Some((free, total)) = i.storage.as_ref().and_then(|s| s.free.map(|free| (free, s.total.max(1)))) {
+        let text = format!("{} / {}", fmt::bytes(free), fmt::capacity(total));
+        let tw = c.text_width(&f.body, &text, m.sub_px);
+        c.text_top(&f.body, &text, x + w - inner - tw, y, m.sub_px, t.pal.subtitle, None);
+        let bar_y = y + m.dp(20.0);
+        let bw = w - inner * 2.0;
+        c.fill_round_rect(x + inner, bar_y, bw, m.dp(6.0), m.dp(3.0), t.pal.track);
+        let shown = (free as f32 / total as f32).clamp(0.0, 1.0);
+        c.fill_round_rect(x + inner, bar_y, bw * shown, m.dp(6.0), m.dp(3.0), t.pal.accent);
+    }
+    top + h
+}
+
+/// The phone's state as three pills under the device card: the slot it
+/// starts from, the data partition, and what root its boot images carry.
+fn home_pills(cx: &Ctx, c: &mut Canvas, top: f32) -> f32 {
+    let (t, i, s, l) = (cx.t, cx.info, cx.state, cx.state.lang);
+    let m = &t.m;
+    let px = m.sub_px;
+    let gap = m.dp(8.0);
+    let h = m.dp(26.0);
+    let mut x = m.margin;
+    let slot = match i.slot {
+        Some(slot) => crate::texts::slot::named(l, slot.letter()),
+        None => String::new(),
+    };
+    let data = crate::fmt::data(l, &s.data).to_string();
+    let root = match &i.root.solution {
+        Some(solution) => solution.clone(),
+        None => l.pick(crate::texts::specs::NOT_INSTALLED).to_string(),
+    };
+    let entries = [
+        (slot, t.pal.accent, t.pal.badge),
+        (data, t.pal.info, t.pal.card),
+        (root, t.pal.accent, t.pal.badge),
+    ];
+    for (label, fg, bg) in entries.into_iter().filter(|(text, _, _)| !text.is_empty()) {
+        let w = c.text_width(&cx.f.body, &label, px) + m.dp(20.0);
+        c.fill_round_rect(x, top, w, h, h / 2.0, bg);
+        c.text_top(&cx.f.body, &label, x + m.dp(10.0), top + m.dp(5.0), px, fg, None);
+        x += w + gap;
+    }
+    top + h
+}
+
+/// The height of the quick panel the top of the screen pulls down.
+pub fn shade_height(t: &Theme) -> f32 {
+    t.m.dp(318.0)
+}
+
+/// The quick panel pulled down from the top of the screen: the clock and the
+/// battery, a brightness track and the switches most used, with a way into
+/// the settings. `open` is how far down it is, 0 closed to 1 shown. Returns
+/// its touches in screen coordinates.
+pub fn shade(cx: &Ctx, c: &mut Canvas, open: f32, clock: &str) -> Vec<Hit> {
+    let (t, f, s, i, l) = (cx.t, cx.f, cx.state, cx.info, cx.state.lang);
+    let m = &t.m;
+    let w = m.w as f32;
+    let h = shade_height(t);
+    let open = open.clamp(0.0, 1.0);
+    let top = -(1.0 - open) * h;
+    let mut hits = Vec::new();
+    // What lies under goes dark.
+    c.fill_rect(0.0, 0.0, w, m.h as f32, Rgba::rgb(0, 0, 0).with_alpha((open * 120.0) as u8));
+    // The panel, its bottom corners rounded.
+    let r = m.card_radius;
+    c.fill_rect(0.0, top, w, h - r, t.pal.bg);
+    c.fill_round_rect(0.0, top + h - r * 2.0, w, r * 2.0, r, t.pal.bg);
+    c.fill_round_rect(w / 2.0 - m.dp(18.0), top + m.dp(10.0), m.dp(36.0), m.dp(4.0), m.dp(2.0), t.pal.track);
+
+    // The clock at the left, the battery at the right.
+    c.text_top(&f.title, clock, m.margin, top + m.dp(26.0), m.dp(30.0), t.pal.text, None);
+    if let Some(b) = &i.battery {
+        let text = format!("{}%  {}", b.level, fmt::charge(l, b.charge));
+        let tw = c.text_width(&f.body, &text, m.sub_px);
+        c.text_top(&f.body, &text, w - m.margin - tw, top + m.dp(40.0), m.sub_px, t.pal.subtitle, None);
+    }
+
+    // The brightness track.
+    let (bx, bw) = (m.margin, w - m.margin * 2.0);
+    let track = Rect::new(bx, top + m.dp(92.0), bw, m.dp(24.0));
+    c.fill_round_rect(track.x, track.y, track.w, track.h, track.h / 2.0, t.pal.track);
+    let travel = (track.w - track.h).max(0.0);
+    let kx = track.x + track.h / 2.0 + travel * s.brightness.clamp(0.0, 1.0);
+    c.fill_round_rect(track.x, track.y, (kx - track.x + track.h / 2.0).max(track.h), track.h, track.h / 2.0, t.pal.accent);
+    c.fill_circle(kx, track.y + track.h / 2.0, track.h / 2.0 - m.dp(5.0), Rgba::rgb(255, 255, 255));
+    hits.push(Hit { rect: track, action: Action::Slider(Slider::Brightness) });
+
+    // The switches across.
+    let mut toggles: Vec<(&str, Icon, bool, Action)> = Vec::new();
+    if let Some(wlan) = &s.wlan {
+        toggles.push((
+            l.pick(texts::page::WLAN),
+            Icon::Wlan,
+            !matches!(wlan.power, Power::Off | Power::Failed(_)),
+            Action::Toggle(Switch::Wlan),
+        ));
+    }
+    toggles.push((l.pick(texts::settings::FILE_TRANSFER), Icon::Usb, s.file_transfer, Action::Toggle(Switch::FileTransfer)));
+    toggles.push((l.pick(texts::local::WIRELESS_TRANSFER), Icon::Globe, s.file_serve, Action::Toggle(Switch::FileServe)));
+    toggles.push((l.pick(texts::theme::FOLLOW), Icon::Layers, s.follow_system, Action::Toggle(Switch::FollowSystem)));
+    toggles.push((l.pick(texts::home::TORCH), Icon::Torch, s.torch, Action::Torch));
+    toggles.push((l.pick(texts::home::DARK), Icon::Moon, t.dark, Action::Toggle(Switch::Dark)));
+    let n = toggles.len().max(1) as f32;
+    let col = w / n;
+    let ty = top + m.dp(140.0);
+    let side = m.dp(52.0);
+    for (k, (label, icon, on, action)) in toggles.iter().enumerate() {
+        let cx0 = col * (k as f32 + 0.5);
+        let tx = cx0 - side / 2.0;
+        let ink = if *on { Rgba::rgb(255, 255, 255) } else { t.pal.text };
+        c.fill_round_rect(tx, ty, side, side, m.dp(16.0), if *on { t.pal.accent } else { t.pal.card });
+        icons::glyph(c, *icon, cx0, ty + side / 2.0, m.dp(22.0), ink);
+        let lw = c.text_width(&f.body, label, m.sub_px);
+        let ink_l = if *on { t.pal.text } else { t.pal.subtitle };
+        c.text_top(&f.body, label, cx0 - lw / 2.0, ty + side + m.dp(8.0), m.sub_px, ink_l, None);
+        hits.push(Hit { rect: Rect::new(col * k as f32, ty - m.dp(6.0), col, side + m.dp(40.0)), action: *action });
+    }
+
+    // The way into the settings.
+    let sy = top + m.dp(248.0);
+    let sh = m.dp(48.0);
+    c.fill_round_rect(bx, sy, bw, sh, m.dp(14.0), t.pal.card);
+    c.text_top(&f.body, l.pick(texts::page::SETTINGS), bx + m.dp(16.0), sy + m.dp(14.0), m.row_title_px, t.pal.text, None);
+    widgets::chevron(c, t, bx + bw - m.dp(24.0), sy + sh / 2.0, t.pal.chevron);
+    hits.push(Hit { rect: Rect::new(bx, sy, bw, sh), action: Action::Open(Screen::Settings) });
+
+    hits
+}
+
 pub fn home(cx: &Ctx) -> Frame {
     home_with_active(cx, None)
 }
@@ -217,14 +403,13 @@ pub fn home(cx: &Ctx) -> Frame {
 pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
     let (t, f, i, l) = (cx.t, cx.f, cx.info, cx.state.lang);
     let mut c = long_page(cx);
+    paint_wallpaper(&mut c, &t, cx.state.wallpaper);
     let mut out = Vec::new();
-    // The search bar is left room on the page and drawn over it, folding
-    // away as the page scrolls up.
-    let bar = Rect::new(t.m.margin, t.m.content_top, t.m.w as f32 - t.m.margin * 2.0, t.m.search_h);
-    let mut y = bar.y + bar.h + t.m.after_search;
-    let cards_top = y;
-    let fold = Fold { bar, hint: l.pick(texts::search::HINT), span: cards_top - bar.y };
-    out.push(Hit { rect: bar, action: Action::Open(Screen::Search) });
+    // No title on this page, so the card starts right under the status bar
+    // instead of where a page with one leaves room for its title.
+    let top = t.m.dp(84.0);
+    let mut y = top;
+    let cards_top = top;
 
     let sub = match &i.os_version {
         Some(v) => format!("{} · {v}", i.codename),
@@ -273,64 +458,409 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
         rows.push(Row::new(title).icon(ORANGE, Icon::Log).subtitle(l.pick(said::WHY)).trail(Trail::Arrow));
         opens.push(Some(Action::Open(Screen::Logs)));
     }
-    let card_active = if active == Some(Screen::About) {
-        Some(0)
+    // ---- Card-style home: neutral graphite cards on the theme's own ground.
+    // No decorative glow: hierarchy comes from the card sizes, the strong
+    // accent slab for Install, and the quiet hairline grid below it.
+    let m = &t.m;
+    let x = m.margin;
+    let w = m.w as f32 - x * 2.0;
+    let r_card = m.dp(16.0);
+    let hair = m.dp(0.67);
+    let accent = t.pal.accent;
+    let bright = 0.2126 * accent.r as f32 + 0.7152 * accent.g as f32 + 0.0722 * accent.b as f32;
+    let on_accent = if bright > 150.0 { Rgba::rgb(7, 14, 11) } else { Rgba::rgb(255, 255, 255) };
+    let edge = mix(t.pal.card, t.pal.text, if t.dark { 0.10 } else { 0.08 });
+    let hairline = mix(t.pal.card, t.pal.text, if t.dark { 0.12 } else { 0.10 });
+    let tile = mix(t.pal.card, t.pal.text, if t.dark { 0.025 } else { 0.02 });
+    let tile_edge = mix(tile, t.pal.text, if t.dark { 0.08 } else { 0.07 });
+    let pad = m.dp(16.67);
+
+    // ===== compact top row: device card + battery card =====
+    let top_gap = m.dp(6.67);
+    let th = m.dp(126.67);
+    let left_w = (w - top_gap) * 0.6197;
+    let right_x = x + left_w + top_gap;
+    let right_w = w - top_gap - left_w;
+    let left_pad = m.dp(14.67);
+    let lx = x + left_pad;
+    let inner_x = x + pad;
+
+    c.fill_round_rect(x, top, left_w, th, r_card, t.pal.card);
+    c.stroke_round_rect(x, top, left_w, th, r_card, hair, edge);
+    c.text_vc(&f.body, "Skyward 0.6.1", lx, top + m.dp(12.0), m.dp(8.0), t.pal.subtitle, None);
+    c.text_vc(&f.strong, &i.model, lx, top + m.dp(30.67), m.dp(19.33), t.pal.text, Some(left_w - left_pad * 2.0));
+    c.text_vc(&f.body, &sub, lx, top + m.dp(47.67), m.dp(9.0), t.pal.subtitle, Some(left_w - left_pad * 2.0));
+    c.fill_rect(lx, top + m.dp(59.33), left_w - left_pad * 2.0, hair, hairline);
+
+    c.text_vc(&f.body, l.pick(texts::specs::STORAGE), lx, top + m.dp(68.33), m.dp(8.33), t.pal.subtitle, None);
+    let bar_w = left_w - left_pad * 2.0;
+    if let Some((free, total)) = i.storage.as_ref().and_then(|s| s.free.map(|free| (free, s.total.max(1)))) {
+        let text = format!("{} / {}", fmt::bytes(free), fmt::capacity(total));
+        let vw = c.text_width(&f.body, &text, m.dp(8.33));
+        c.text_vc(&f.body, &text, lx + bar_w - vw, top + m.dp(68.33), m.dp(8.33), t.pal.text, None);
+        let bar_y = top + m.dp(78.67);
+        let bar_h = m.dp(4.0);
+        c.fill_round_rect(lx, bar_y, bar_w, bar_h, bar_h / 2.0, t.pal.track);
+        let shown = (free as f32 / total as f32).clamp(0.0, 1.0);
+        c.fill_round_rect(lx, bar_y, bar_w * shown, bar_h, bar_h / 2.0, accent);
+    }
+
+    let pill_y = top + m.dp(92.67);
+    let pill_h = m.dp(15.33);
+    let pill_px = m.dp(8.0);
+    let mut pill_x = lx;
+    let slot_text = i.slot.map(|slot| crate::texts::slot::named(l, slot.letter()));
+    let data_text = fmt::data(l, &cx.state.data).to_string();
+    let root_text = i.root.solution.clone().unwrap_or_else(|| l.pick(crate::texts::specs::NOT_INSTALLED).to_string());
+    for (text, dot) in [
+        (slot_text, accent),
+        (Some(data_text), t.pal.text),
+        (Some(root_text), accent),
+    ] {
+        if let Some(text) = text {
+            let tw = c.text_width(&f.body, &text, pill_px);
+            let pw = tw + m.dp(19.33);
+            c.fill_round_rect(pill_x, pill_y, pw, pill_h, pill_h / 2.0, mix(t.pal.card, t.pal.text, 0.05));
+            c.stroke_round_rect(pill_x, pill_y, pw, pill_h, pill_h / 2.0, hair, mix(t.pal.card, t.pal.text, 0.12));
+            c.fill_circle(pill_x + m.dp(6.67), pill_y + pill_h / 2.0, m.dp(2.0), dot);
+            c.text_vc(&f.body, &text, pill_x + m.dp(14.33), pill_y + pill_h / 2.0, pill_px, t.pal.text, None);
+            pill_x += pw + m.dp(4.0);
+        }
+    }
+
+    let na = "—".to_string();
+    let health = i.battery.as_ref().and_then(|b| match (b.full, b.design) {
+        (Some(full), Some(design)) if design > 0 => Some(format!("{}%", (full * 100 + design / 2) / design)),
+        _ => None,
+    }).unwrap_or_else(|| na.clone());
+    let cycles = i.battery.as_ref().and_then(|b| b.cycles.map(|n| texts::specs::cycles(l, n))).unwrap_or_else(|| na.clone());
+    let temp = i.battery.as_ref().and_then(|b| b.temp.map(fmt::celsius)).unwrap_or_else(|| na.clone());
+    let voltage = i.battery.as_ref().and_then(|b| b.voltage.map(fmt::volts)).unwrap_or_else(|| na.clone());
+
+    // the battery card: the ring, its two lines of health numbers
+    c.fill_round_rect(right_x, top, right_w, th, r_card, t.pal.card);
+    c.stroke_round_rect(right_x, top, right_w, th, r_card, hair, edge);
+    c.text_vc(&f.body, l.pick(texts::about::BATTERY), right_x + m.dp(10.67), top + m.dp(12.0), m.dp(8.0), t.pal.subtitle, None);
+    let ring_cx = right_x + right_w / 2.0;
+    let ring_cy = top + m.dp(48.67);
+    let ring_r = m.dp(20.67);
+    let ring_t = m.dp(3.67);
+    c.stroke_circle(ring_cx, ring_cy, ring_r, ring_t, t.pal.track);
+    if let Some(b) = &i.battery {
+        let level = b.level.min(100);
+        let sweep = std::f32::consts::TAU * level as f32 / 100.0;
+        if sweep > 0.0 {
+            c.stroke_arc(ring_cx, ring_cy, ring_r, -std::f32::consts::FRAC_PI_2, sweep, ring_t, accent);
+        }
+        c.text_center(&f.heading, &format!("{level}%"), ring_cx, ring_cy - m.dp(4.0), m.dp(13.33), t.pal.text);
+        c.text_center(&f.body, fmt::charge(l, b.charge), ring_cx, ring_cy + m.dp(9.0), m.dp(6.33), accent);
     } else {
-        opens.iter().position(|open| active.is_some_and(|a| *open == Some(Action::Open(a)))).map(|k| k + 1)
-    };
-    let card = widgets::device_card_active(&mut c, t, f, y, &i.model, &sub, &rows, card_active);
-    out.push(Hit { rect: card.rows[0], action: Action::Open(Screen::About) });
-    out.extend(card.rows[1..].iter().zip(&opens).filter_map(|(&rect, open)| open.map(|action| Hit { rect, action })));
-    y = card.bottom + t.m.card_gap;
-    // On a phone whose WLAN the recovery brings up, the WLAN comes first
-    // under the device, as on the stock settings home; with it, where the
-    // phone can hold a second system, the two systems.
-    let mut rows = Vec::new();
-    let mut opens = Vec::new();
-    if let Some(w) = &cx.state.wlan {
-        rows.push(Row::new(l.pick(texts::page::WLAN)).icon(BLUE, Icon::Wlan).trail(Trail::Value(fmt::wlan_value(l, w))));
-        opens.push(Action::Open(Screen::Wlan));
+        c.text_center(&f.heading, "--", ring_cx, ring_cy, m.dp(13.33), t.pal.subtitle);
+    }
+    let line1 = format!("{} {}  ·  {} {}", l.pick(texts::specs::HEALTH), health, l.pick(texts::specs::CHARGE_CYCLES), cycles);
+    c.text_center_in(&f.body, &line1, ring_cx, top + m.dp(95.0), m.dp(8.33), mix(t.pal.text, t.pal.subtitle, 0.15), right_w - m.dp(16.0));
+    let line2 = format!("{} {}  ·  {} {}", l.pick(texts::specs::TEMPERATURE), temp, l.pick(texts::specs::VOLTAGE), voltage);
+    c.text_center_in(&f.body, &line2, ring_cx, top + m.dp(108.67), m.dp(8.33), mix(t.pal.text, t.pal.subtitle, 0.15), right_w - m.dp(16.0));
+    out.push(Hit { rect: Rect::new(x, top, w, th), action: Action::Open(Screen::About) });
+
+    // one slim note card for the hardware, system and security facts
+    let dy = top + th + m.dp(6.67);
+    let dh = m.dp(53.33);
+    let strip_bg = if t.dark { mix(t.pal.card, Rgba::rgb(0, 0, 0), 0.25) } else { t.pal.card };
+    c.fill_round_rect(x, dy, w, dh, m.dp(10.67), strip_bg);
+    c.stroke_round_rect(x, dy, w, dh, m.dp(10.67), hair, edge);
+    let strip_pad = m.dp(14.67);
+    let soc_text = soc(l, i).unwrap_or("—").to_string();
+    let mut facts: Vec<String> = Vec::new();
+    if let Some(ram) = i.ram_kib {
+        facts.push(format!("{} RAM", fmt::ram(ram).replace(' ', "")));
+    }
+    if let (Some(screen), Some(panel)) = (i.screen, i.panel) {
+        facts.push(format!("{screen:.1}″ {}×{}", panel.0, panel.1));
+    }
+    let hw_right = facts.join(" · ");
+    c.text_vc(&f.heading, &soc_text, x + strip_pad, dy + m.dp(14.0), m.dp(8.67), mix(t.pal.text, t.pal.subtitle, 0.15), None);
+    let hw_w = c.text_width(&f.body, &hw_right, m.dp(8.0));
+    c.text_vc(&f.body, &hw_right, x + w - strip_pad - hw_w, dy + m.dp(14.0), m.dp(8.0), t.pal.subtitle, None);
+    let mut sys_parts: Vec<String> = Vec::new();
+    if let Some(android) = &i.android {
+        sys_parts.push(format!("Android {android}"));
+    }
+    if let Some(p) = &i.security_patch {
+        sys_parts.push(format!("{} {:04}-{:02}-{:02}", l.pick(texts::install::SECURITY_PATCH), p.year, p.month, p.day));
+    }
+    if let Some(kernel) = &i.kernel {
+        sys_parts.push(format!("{} {}", l.pick(texts::specs::KERNEL_VERSION), kernel.split('-').next().unwrap_or(kernel)));
+    }
+    let sys_line = sys_parts.join(" · ");
+    c.text_vc(&f.body, &sys_line, x + strip_pad, dy + m.dp(27.67), m.dp(8.33), mix(t.pal.text, t.pal.subtitle, 0.10), Some(w - strip_pad * 2.0));
+    let mut sec_parts: Vec<String> = Vec::new();
+    if let Some(unlocked) = i.boot.unlocked {
+        sec_parts.push(format!("Bootloader {}", l.pick(if unlocked { texts::specs::UNLOCKED } else { texts::specs::LOCKED })));
+    }
+    if let Some(verified) = &i.boot.verified {
+        sec_parts.push(format!("{} {}", l.pick(texts::specs::VERIFIED_BOOT), fmt::verified(l, verified)));
+    }
+    let sec_line = sec_parts.join(" · ");
+    c.text_vc(&f.body, &sec_line, x + strip_pad, dy + m.dp(41.33), m.dp(8.33), accent, Some(w - strip_pad * 2.0));
+    let mut y = dy + dh;
+
+    // ===== install hero: big title, format chips, and a dark arrow button =====
+    let install_y = y + m.dp(8.0);
+    let install_h = m.dp(110.0);
+    c.fill_round_rect(x, install_y, w, install_h, r_card, accent);
+    c.stroke_round_rect(x + 1.0, install_y + 1.0, w - 2.0, install_h - 2.0, r_card - 1.0, hair, mix(accent, Rgba::rgb(255, 255, 255), 0.30));
+    c.text_vc(&f.strong, l.pick(texts::page::INSTALL), inner_x, install_y + m.dp(33.67), m.dp(28.0), on_accent, None);
+    c.text_vc(&f.body, l.pick(texts::home::TILE_INSTALL), inner_x, install_y + m.dp(61.0), m.dp(10.33), mix(on_accent, accent, 0.20), None);
+    let mut chip_x = inner_x;
+    let chip_y = install_y + m.dp(74.67);
+    let chip_h = m.dp(15.33);
+    for label in ["ZIP", "IMG", "OTA"] {
+        let chip_px = m.dp(8.0);
+        let tw = c.text_width(&f.body, label, chip_px);
+        let cw = tw + m.dp(14.0);
+        c.fill_round_rect(chip_x, chip_y, cw, chip_h, chip_h / 2.0, mix(accent, Rgba::rgb(0, 0, 0), 0.14));
+        c.stroke_round_rect(chip_x, chip_y, cw, chip_h, chip_h / 2.0, hair, mix(accent, Rgba::rgb(0, 0, 0), 0.30));
+        c.text_center(&f.body, label, chip_x + cw / 2.0, chip_y + chip_h / 2.0, chip_px, on_accent);
+        chip_x += cw + m.dp(4.0);
+    }
+    let bs = m.dp(64.0);
+    let bxx = x + w - m.dp(13.33) - bs;
+    let byy = install_y + (install_h - bs) / 2.0;
+    let icon_bg = mix(accent, Rgba::rgb(0, 0, 0), 0.82);
+    c.fill_round_rect(bxx, byy, bs, bs, m.dp(18.67), icon_bg);
+    c.stroke_round_rect(bxx, byy, bs, bs, m.dp(18.67), hair, mix(icon_bg, accent, 0.30));
+    icons::glyph(&mut c, Icon::Install, bxx + bs / 2.0, byy + bs / 2.0, m.dp(34.67), mix(accent, Rgba::rgb(255, 255, 255), 0.35));
+    out.push(Hit { rect: Rect::new(x, install_y, w, install_h), action: Action::Open(Screen::Install) });
+    y = install_y + install_h + m.dp(8.0);
+
+    // ===== three quiet action cards =====
+    let ay = y;
+    let ah = m.dp(104.0);
+    let action_gap = m.dp(6.67);
+    let cw = (w - action_gap * 2.0) / 3.0;
+    let blue = Rgba::rgb(0x5c, 0x9b, 0xff);
+    let green = Rgba::rgb(0x3d, 0xcd, 0x96);
+    let amber = Rgba::rgb(0xf0, 0xaa, 0x55);
+    let actions = [
+        (l.pick(texts::page::BACKUP), l.pick(texts::home::TILE_BACKUP), Icon::Backup, blue, Screen::Backup),
+        (l.pick(texts::page::RESTORE), l.pick(texts::home::TILE_RESTORE), Icon::Restore, green, Screen::Restore),
+        (l.pick(texts::page::REBOOT), l.pick(texts::home::TILE_REBOOT), Icon::Power, amber, Screen::Reboot),
+    ];
+    for (k, (title, detail, icon, color, screen)) in actions.iter().enumerate() {
+        let bx = x + (cw + action_gap) * k as f32;
+        c.fill_round_rect(bx, ay, cw, ah, m.dp(13.33), t.pal.card);
+        c.stroke_round_rect(bx, ay, cw, ah, m.dp(13.33), hair, edge);
+        let icx = bx + m.dp(27.33);
+        let icy = ay + m.dp(26.33);
+        c.fill_circle(icx, icy, m.dp(16.0), mix(t.pal.card, *color, if t.dark { 0.20 } else { 0.13 }));
+        icons::glyph(&mut c, *icon, icx, icy, m.dp(17.0), *color);
+        widgets::chevron(&mut c, t, bx + cw - m.dp(18.0), ay + m.dp(26.0), t.pal.chevron);
+        c.text_vc(&f.heading, title, bx + m.dp(11.33), ay + m.dp(68.67), m.dp(15.33), t.pal.text, None);
+        c.text_vc(&f.body, detail, bx + m.dp(11.33), ay + m.dp(87.33), m.dp(9.0), t.pal.subtitle, None);
+        out.push(Hit { rect: Rect::new(bx, ay, cw, ah), action: Action::Open(*screen) });
+    }
+    y = ay + ah + m.dp(20.0);
+
+    if !rows.is_empty() {
+        let alerts = widgets::list_active(&mut c, t, f, y, &rows, None);
+        for (&rect, open) in alerts.rows.iter().zip(&opens) {
+            if let Some(action) = open {
+                out.push(Hit { rect, action: *action });
+            }
+        }
+        y = alerts.bottom + m.card_gap;
+    }
+
+    // ===== tools, a quiet 2-column grid inside one card =====
+    let mut tools: Vec<(String, Icon, Option<String>, Action, Rgba)> = Vec::new();
+    if let Some(wl) = &cx.state.wlan {
+        tools.push((l.pick(texts::page::WLAN).to_string(), Icon::Wlan, Some(fmt::wlan_value(l, wl).to_string()), Action::Open(Screen::Wlan), accent));
     }
     let starts = systems_value(cx);
     if cx.state.offers(Screen::Systems) {
-        let row = Row::new(l.pick(texts::page::DUAL_BOOT)).icon(PURPLE, Icon::Systems);
-        rows.push(match &starts {
-            Some(value) => row.trail(Trail::Value(value)),
-            None => row,
-        });
-        opens.push(Action::Open(Screen::Systems));
+        tools.push((l.pick(texts::page::DUAL_BOOT).to_string(), Icon::Systems, starts.clone(), Action::Open(Screen::Systems), accent));
     }
-    if !rows.is_empty() {
-        let first_active = opens.iter().position(|open| active.is_some_and(|a| *open == Action::Open(a)));
-        let first = widgets::list_active(&mut c, t, f, y, &rows, first_active);
-        out.extend(hits(&first.rows, &opens));
-        y = first.bottom + t.m.card_gap;
+    tools.push((l.pick(texts::page::MOUNT).to_string(), Icon::Mount, None, Action::Open(Screen::Mount), t.pal.subtitle));
+    tools.push((l.pick(texts::page::DECRYPT).to_string(), Icon::Lock, Some(fmt::data(l, &cx.state.data).to_string()), Action::Open(Screen::Decrypt), accent));
+    tools.push((l.pick(texts::page::ADVANCED).to_string(), Icon::More, None, Action::Open(Screen::Advanced), t.pal.subtitle));
+    tools.push((l.pick(texts::page::SETTINGS).to_string(), Icon::Gear, None, Action::Open(Screen::Settings), t.pal.subtitle));
+    tools.push((l.pick(texts::page::WIPE).to_string(), Icon::Wipe, None, Action::Open(Screen::Wipe), t.pal.danger));
+
+    let tools_y = y;
+    let cell_x = x + m.dp(8.0);
+    let cell_gap = m.dp(6.0);
+    let cell_w = (w - m.dp(16.0) - cell_gap) / 2.0;
+    let cell_h = m.dp(78.67);
+    let grid_rows = (tools.len() + 1) / 2;
+    let tools_h = m.dp(32.0) + grid_rows as f32 * cell_h + grid_rows.saturating_sub(1) as f32 * cell_gap + m.dp(8.0);
+    let tools_bg = if t.dark { mix(t.pal.card, Rgba::rgb(0, 0, 0), 0.25) } else { t.pal.card };
+    c.fill_round_rect(x, tools_y, w, tools_h, r_card, tools_bg);
+    c.stroke_round_rect(x, tools_y, w, tools_h, r_card, hair, edge);
+    c.text_vc(&f.heading, l.pick(texts::page::TOOLS), x + pad, tools_y + m.dp(17.0), m.dp(10.0), mix(t.pal.text, t.pal.subtitle, 0.2), None);
+    let count_text = format!("{}", tools.len());
+    let count_w = c.text_width(&f.body, &count_text, m.dp(8.0));
+    c.text_vc(&f.body, &count_text, x + w - pad - count_w, tools_y + m.dp(17.0), m.dp(8.0), t.pal.value, None);
+
+    let cell_y0 = tools_y + m.dp(32.0);
+    for (k, (title, icon, value, action, tint)) in tools.iter().enumerate() {
+        let col = k % 2;
+        let row = k / 2;
+        let tx = cell_x + (cell_w + cell_gap) * col as f32;
+        let ty = cell_y0 + (cell_h + cell_gap) * row as f32;
+        let active_tile = active.is_some_and(|a| *action == Action::Open(a));
+        let tile_fill = if active_tile { mix(tile, accent, 0.10) } else { tile };
+        let tile_stroke = if active_tile { accent } else { tile_edge };
+        c.fill_round_rect(tx, ty, cell_w, cell_h, m.dp(10.0), tile_fill);
+        c.stroke_round_rect(tx, ty, cell_w, cell_h, m.dp(10.0), hair, tile_stroke);
+        let icx = tx + m.dp(21.0);
+        let icy = ty + cell_h / 2.0;
+        c.fill_circle(icx, icy, m.dp(14.0), mix(tile, *tint, if t.dark { 0.22 } else { 0.12 }));
+        let gsize = match icon {
+            Icon::Wlan => m.dp(18.67),
+            Icon::Gear => m.dp(13.33),
+            _ => m.dp(15.33),
+        };
+        icons::glyph(&mut c, *icon, icx, icy, gsize, *tint);
+        let ink = if *action == Action::Open(Screen::Wipe) { t.pal.danger } else { t.pal.text };
+        let value_px = m.dp(9.0);
+        let mut vw = 0.0;
+        if let Some(value) = value {
+            vw = c.text_width(&f.body, value, value_px);
+            c.text_vc(&f.body, value, tx + cell_w - m.dp(22.0) - vw, icy, value_px, t.pal.subtitle, None);
+        }
+        let title_max = (cell_w - m.dp(42.67) - m.dp(22.0) - vw - if vw > 0.0 { m.dp(4.0) } else { 0.0 }).max(m.dp(20.0));
+        c.text_vc(&f.heading, &title, tx + m.dp(42.67), icy, m.dp(14.33), ink, Some(title_max));
+        widgets::chevron(&mut c, t, tx + cell_w - m.dp(12.0), icy, t.pal.chevron);
+        out.push(Hit { rect: Rect::new(tx, ty, cell_w, cell_h), action: *action });
     }
-    let tool_screens = [Screen::Install, Screen::Backup, Screen::Restore, Screen::Mount, Screen::Decrypt];
-    let tools_active = active.and_then(|a| tool_screens.iter().position(|&s| s == a));
-    let tools = widgets::list_active(&mut c, t, f, y, &[
-        Row::new(l.pick(texts::page::INSTALL)).icon(GREEN, Icon::Install),
-        Row::new(l.pick(texts::page::BACKUP)).icon(BLUE, Icon::Backup),
-        Row::new(l.pick(texts::page::RESTORE)).icon(PURPLE, Icon::Restore),
-        Row::new(l.pick(texts::page::MOUNT)).icon(SLATE, Icon::Mount),
-        Row::new(l.pick(texts::page::DECRYPT)).icon(BLUE, Icon::Lock).trail(Trail::Value(fmt::data(l, &cx.state.data))),
-    ], tools_active);
-    out.extend(hits(&tools.rows, &tool_screens.map(Action::Open)));
-    y = tools.bottom + t.m.card_gap;
-    let target = l.pick(REBOOT_TARGETS[cx.state.reboot].0);
-    let system_screens = [Screen::Wipe, Screen::Advanced, Screen::Settings, Screen::Reboot];
-    let system_active = active.and_then(|a| system_screens.iter().position(|&s| s == a));
-    let system = widgets::list_active(&mut c, t, f, y, &[
-        Row::new(l.pick(texts::page::WIPE)).icon(RED, Icon::Wipe),
-        Row::new(l.pick(texts::page::ADVANCED)).icon(SLATE, Icon::More),
-        Row::new(l.pick(texts::page::SETTINGS)).icon(SLATE, Icon::Gear),
-        Row::new(l.pick(texts::page::REBOOT)).icon(ORANGE, Icon::Power).trail(Trail::Value(target)),
-    ], system_active);
-    out.extend(hits(&system.rows, &system_screens.map(Action::Open)));
-    // However little it holds, the page scrolls far enough to fold its bar
-    // away.
-    let height = fitted(t, system.bottom).max(t.m.h + fold.span.ceil() as u32);
-    Frame { back: false, fold: Some(fold), ..Frame::new(t, c.crop_height(height), out, HOME_TITLE, cards_top) }
+
+    let footer_y = tools_y + tools_h + m.dp(8.0);
+    c.text_center(&f.body, &format!("Skyward Recovery {VERSION}"), x + w / 2.0, footer_y, m.dp(8.0), t.pal.value);
+    let bottom = footer_y + m.dp(10.0);
+    // However little it holds, the page scrolls far enough to fold its bar away.
+    let height = fitted(t, bottom);
+    Frame { back: false, header: false, fold: None, ..Frame::new(t, c.crop_height(height), out, HOME_TITLE, cards_top) }
+}
+/// Root's own page: the managers installed, their modules, and the switch
+/// that patches the new slot after an install.
+pub fn root(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let mut out = Vec::new();
+
+    // KernelSU and Magisk as two cards with their big tile, the version
+    // under the name and whether they are installed under it.
+    let kernel = match &s.kernel_su {
+        Some(Ok(st)) if st.installed => (st.version.as_deref(), true),
+        Some(Ok(_)) | Some(Err(_)) => (None, false),
+        None => (None, false),
+    };
+    let magisk = match &s.magisk {
+        Some(Ok(st)) if st.installed => (st.version.as_deref(), true),
+        Some(Ok(_)) | Some(Err(_)) => (None, false),
+        None => (None, false),
+    };
+    let mut y = root_card(cx, &mut c, top, l.pick(texts::kernel_su::TITLE), kernel.0, kernel.1, Rgba::rgb(0x1e, 0x11, 0x0d), Icon::KernelSu);
+    out.push(Hit { rect: Rect::new(t.m.margin, top, t.m.w as f32 - t.m.margin * 2.0, y - top), action: Action::Open(Screen::KernelSu) });
+    y += t.m.card_gap;
+    let top2 = y;
+    y = root_card(cx, &mut c, y, l.pick(texts::magisk::TITLE), magisk.0, magisk.1, Rgba::rgb(0x00, 0xaf, 0x9c), Icon::Magisk);
+    out.push(Hit { rect: Rect::new(t.m.margin, top2, t.m.w as f32 - t.m.margin * 2.0, y - top2), action: Action::Open(Screen::Magisk) });
+    y += t.m.card_gap;
+
+    // The module entries, as a list row like the other pages'.
+    let modules = modules_value(cx);
+    let mods = widgets::list(&mut c, t, f, y, &[
+        Row::new(l.pick(texts::modules::TITLE)).icon(PURPLE, Icon::Layers).trail(modules.as_deref().map_or(Trail::Arrow, Trail::Value)),
+    ]);
+    out.extend(hits(&mods.rows, &[Action::Open(Screen::Modules)]));
+    let section = widgets::section(&mut c, t, f, mods.bottom + t.m.card_gap, l.pick(texts::root::AUTO_PATCH));
+    let choices = [AutoRoot::None, AutoRoot::KernelSu, AutoRoot::Magisk];
+    let labels = [l.pick(texts::root::NONE), l.pick(texts::kernel_su::TITLE), l.pick(texts::magisk::TITLE)];
+    let auto_rows: Vec<Row> = choices
+        .iter()
+        .zip(labels)
+        .map(|(choice, label)| Row::new(label).trail(Trail::Check(s.auto_root == *choice)))
+        .collect();
+    let auto = widgets::list(&mut c, t, f, section, &auto_rows);
+    out.extend(hits(&auto.rows, &choices.map(Action::SetAutoRoot)));
+    let y = widgets::footnote(&mut c, t, f, auto.bottom, l.pick(texts::root::AUTO_PATCH_NOTE));
+    Frame::new(t, fit(c, t, y), out, l.pick(texts::root::TITLE), top)
+}
+
+/// One root manager's card: its tile at the left, the name with the version
+/// under it and the state under that, and the arrow to its page.
+#[allow(clippy::too_many_arguments)]
+fn root_card(cx: &Ctx, c: &mut Canvas, top: f32, title: &str, version: Option<&str>, installed: bool, color: Rgba, icon: Icon) -> f32 {
+    let (t, f, l) = (cx.t, cx.f, cx.state.lang);
+    let m = &t.m;
+    let (x, w) = (m.margin, m.w as f32 - m.margin * 2.0);
+    let h = m.dp(88.0);
+    c.fill_round_rect(x, top, w, h, m.card_radius, t.pal.card);
+    let tile = m.dp(52.0);
+    let tx = x + m.inner;
+    let ty = top + (h - tile) / 2.0;
+    c.fill_round_rect(tx, ty, tile, tile, m.dp(14.0), color);
+    crate::icons::glyph(c, icon, tx + tile / 2.0, ty + tile / 2.0, tile * 0.62, Rgba::rgb(255, 255, 255));
+    let tx0 = tx + tile + m.dp(16.0);
+    let room = x + w - m.inner - m.dp(28.0) - tx0;
+    c.text_top(&f.title, title, tx0, top + m.dp(14.0), m.dp(18.0), t.pal.text, Some(room));
+    let state = if installed { l.pick(texts::kernel_su::INSTALLED) } else { l.pick(texts::kernel_su::NOT_INSTALLED) };
+    let ink = if installed { t.pal.accent } else { t.pal.subtitle };
+    if let Some(v) = version {
+        c.text_top(&f.body, v, tx0, top + m.dp(38.0), m.sub_px, t.pal.subtitle, Some(room));
+        c.text_top(&f.body, state, tx0, top + m.dp(58.0), m.sub_px, ink, Some(room));
+    } else {
+        c.text_top(&f.body, state, tx0, top + m.dp(44.0), m.sub_px, ink, Some(room));
+    }
+    widgets::chevron(c, t, x + w - m.dp(22.0), top + h / 2.0, t.pal.chevron);
+    top + h
+}
+
+/// What the page says beside its KernelSU entry once it has been read.
+fn kernel_su_value(cx: &Ctx) -> Option<String> {
+    let l = cx.state.lang;
+    match &cx.state.kernel_su {
+        None => None,
+        Some(Err(_)) => Some(l.pick(texts::kernel_su::NOT_READ).to_string()),
+        Some(Ok(status)) if status.installed => Some(status.version.clone().unwrap_or_else(|| l.pick(texts::kernel_su::INSTALLED).to_string())),
+        Some(Ok(_)) => Some(l.pick(texts::kernel_su::NOT_INSTALLED).to_string()),
+    }
+}
+
+/// What the page says beside its Magisk entry once it has been read.
+fn magisk_value(cx: &Ctx) -> Option<String> {
+    let l = cx.state.lang;
+    match &cx.state.magisk {
+        None => None,
+        Some(Err(_)) => Some(l.pick(texts::kernel_su::NOT_READ).to_string()),
+        Some(Ok(status)) if status.installed => Some(status.version.clone().unwrap_or_else(|| l.pick(texts::kernel_su::INSTALLED).to_string())),
+        Some(Ok(_)) => Some(l.pick(texts::kernel_su::NOT_INSTALLED).to_string()),
+    }
+}
+
+/// What the page says beside its Root entry: the manager installed, if one
+/// has been read.
+fn root_value(cx: &Ctx) -> Option<&'static str> {
+    let l = cx.state.lang;
+    match (&cx.state.kernel_su, &cx.state.magisk) {
+        (Some(Ok(k)), _) if k.installed => Some(l.pick(texts::kernel_su::TITLE)),
+        (_, Some(Ok(m))) if m.installed => Some(l.pick(texts::magisk::TITLE)),
+        (Some(Ok(_)), Some(Ok(_))) => Some(l.pick(texts::kernel_su::NOT_INSTALLED)),
+        _ => None,
+    }
+}
+
+/// What the page says beside its module entry once the folders are read.
+fn modules_value(cx: &Ctx) -> Option<String> {
+    let l = cx.state.lang;
+    match &cx.state.modules {
+        None => None,
+        Some(Err(_)) => Some(l.pick(texts::modules::NOT_READ).to_string()),
+        Some(Ok(list)) => Some(list.len().to_string()),
+    }
 }
 
 /// What the home page says beside its entry to the systems: the one that
@@ -367,8 +897,10 @@ pub fn settings(cx: &Ctx) -> Frame {
     let mut c = long_page(cx);
     let mut out = Vec::new();
     let top = t.m.content_top;
-    let themes = widgets::theme_picker(&mut c, t, f, l, top + t.m.dp(8.9));
-    out.extend(hits(&themes.rows, &[Action::Theme { dark: false }, Action::Theme { dark: true }]));
+    let now = theme_name(l, s.theme);
+    let top = widgets::section_first(&mut c, t, f, top, l.pick(texts::settings::INTERFACE));
+    let themes = widgets::list(&mut c, t, f, top, &[Row::new(l.pick(texts::page::APPEARANCE)).trail(Trail::Value(&now))]);
+    out.push(Hit { rect: themes.rows[0], action: Action::Open(Screen::Theme) });
     let mut y = widgets::section(&mut c, t, f, themes.bottom, l.pick(texts::settings::BRIGHTNESS));
     let off = fmt::screen_off(l, SCREEN_OFF[s.screen_off]);
     let below = Row::new(l.pick(texts::page::SCREEN_TIMEOUT)).trail(Trail::Value(&off));
@@ -386,23 +918,77 @@ pub fn settings(cx: &Ctx) -> Frame {
     }
     y = widgets::section(&mut c, t, f, vibration.bottom, l.pick(texts::settings::GENERAL));
     let general = widgets::list(&mut c, t, f, y, &[
-        Row::new(l.pick(texts::page::LANGUAGE)).icon(BLUE, Icon::Globe).trail(Trail::Value(l.name())),
-        Row::new(l.pick(texts::page::TIME_ZONE)).icon(ORANGE, Icon::Clock).trail(Trail::Value(s.zone_name())),
+        Row::new(l.pick(texts::page::LANGUAGE)).trail(Trail::Value(l.name())),
+        Row::new(l.pick(texts::page::TIME_ZONE)).trail(Trail::Value(s.zone_name())),
+        Row::new(l.pick(texts::local::TIME_FORMAT)).trail(Trail::Value(fmt::hour12_name(l, s.hour12))),
+        Row::new(l.pick(texts::local::ALWAYS_ON_DATE)).trail(Trail::Value(fmt::aod_date_name(l, s.aod_date))),
+        Row::new(l.pick(texts::local::FILE_SORTING)).trail(Trail::Value(fmt::sort_name(l, s.sort))),
+        Row::new(l.pick(texts::local::SINGLE_TAP_AOD)).trail(Trail::Switch(s.aod_tap)),
+        Row::new(l.pick(texts::local::DOUBLE_TAP_WAKE)).trail(Trail::Switch(s.wake_tap)),
     ]);
-    out.extend(hits(&general.rows, &[Action::Open(Screen::Language), Action::Open(Screen::TimeZone)]));
+    out.extend(hits(
+        &general.rows,
+        &[
+            Action::Open(Screen::Language),
+            Action::Open(Screen::TimeZone),
+            Action::Open(Screen::TimeFormat),
+            Action::Open(Screen::AodDate),
+            Action::Open(Screen::FileSort),
+            Action::Toggle(Switch::AodTap),
+            Action::Toggle(Switch::WakeTap),
+        ],
+    ));
     y = widgets::section(&mut c, t, f, general.bottom, "USB");
-    let usb = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::settings::FILE_TRANSFER)).icon(BLUE, Icon::Usb).trail(Trail::Switch(s.file_transfer))]);
-    out.extend(hits(&usb.rows, &[Action::Toggle(Switch::FileTransfer)]));
+    let serve_note = if !s.file_serve {
+        None
+    } else if !s.data.storage_open() {
+        Some(l.pick(texts::decrypt::NEEDED))
+    } else if !s.online() {
+        Some(l.pick(texts::update::WLAN_FIRST))
+    } else {
+        s.file_serve_url.as_deref()
+    };
+    let serve = Row::new(l.pick(texts::local::WIRELESS_TRANSFER)).trail(Trail::Switch(s.file_serve));
+    let serve = match serve_note {
+        Some(note) => serve.subtitle(note),
+        None => serve,
+    };
+    let usb = widgets::list(
+        &mut c,
+        t,
+        f,
+        y,
+        &[
+            Row::new(l.pick(texts::settings::FILE_TRANSFER)).trail(Trail::Switch(s.file_transfer)),
+            serve,
+        ],
+    );
+    out.extend(hits(&usb.rows, &[Action::Toggle(Switch::FileTransfer), Action::Toggle(Switch::FileServe)]));
     y = widgets::footnote(&mut c, t, f, usb.bottom, l.pick(texts::settings::FILE_TRANSFER_NOTE));
+    let note = l.pick(texts::local::WIRELESS_NOTE);
+    y = widgets::footnote(&mut c, t, f, y, note);
     let adb = widgets::list(&mut c, t, f, y + t.m.card_gap, &[Row::new(l.pick(texts::settings::ADB)).icon(GREEN, Icon::Terminal).trail(Trail::Switch(s.adb))]);
     out.extend(hits(&adb.rows, &[Action::Toggle(Switch::Adb)]));
     y = widgets::footnote(&mut c, t, f, adb.bottom, l.pick(texts::settings::ADB_NOTE));
     y = widgets::section(&mut c, t, f, y, l.pick(texts::settings::DEBUGGING));
-    let debug = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::page::TERMINAL)).icon(SLATE, Icon::Terminal)]);
-    out.extend(hits(&debug.rows, &[Action::Open(Screen::Terminal)]));
+    let debug = widgets::list(
+        &mut c,
+        t,
+        f,
+        y,
+        &[
+            Row::new(l.pick(texts::page::TERMINAL)),
+            Row::new(l.pick(texts::local::AVB_CHECKS)),
+        ],
+    );
+    out.extend(hits(&debug.rows, &[Action::Open(Screen::Terminal), Action::Open(Screen::Avb)]));
     y = widgets::section(&mut c, t, f, debug.bottom, l.pick(texts::settings::ABOUT));
-    let mut rows = vec![Row::new(l.pick(texts::page::ABOUT)).trail(Trail::Value(VERSION))];
-    let mut opens = vec![Action::Open(Screen::About)];
+    let mut rows = vec![
+        Row::new(l.pick(texts::page::ABOUT)).trail(Trail::Value(VERSION)),
+        Row::new(l.pick(texts::page::LICENSE)),
+        Row::new(l.pick(texts::page::LOGS)),
+    ];
+    let mut opens = vec![Action::Open(Screen::About), Action::Open(Screen::License), Action::Open(Screen::Logs)];
     if s.offers(Screen::SkywardUpdate) {
         let row = Row::new(l.pick(texts::page::SKYWARD_UPDATE));
         rows.push(match skyward_value(cx) {
@@ -432,6 +1018,114 @@ fn skyward_value(cx: &Ctx) -> Option<&'static str> {
 
 /// How long the screen stays on with nothing touched, opened from the
 /// settings.
+pub fn theme(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let m = &t.m;
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let top = m.content_top;
+    let kinds = crate::theme::Kind::ALL;
+    let gap = m.dp(12.0);
+    let w = (m.w as f32 - m.margin * 2.0 - gap) / 2.0;
+    let h = m.dp(140.0);
+    for (i, kind) in kinds.iter().enumerate() {
+        let x = m.margin + (i % 2) as f32 * (w + gap);
+        let y = top + (i / 2) as f32 * (h + gap);
+        let mut pal = *kind.palette();
+        if let Some(color) = s.accent.color(kind.dark()) {
+            pal.accent = color;
+        }
+        c.fill_round_rect(x, y, w, h, m.dp(22.0), pal.card);
+        // A page in miniature: the ground, a card, a heading and a switch.
+        let (px, py) = (x + m.dp(10.0), y + m.dp(10.0));
+        let (pw, ph) = (w - m.dp(20.0), m.dp(64.0));
+        c.fill_round_rect(px, py, pw, ph, m.dp(12.0), pal.bg);
+        c.fill_round_rect(px + m.dp(9.0), py + m.dp(10.0), pw * 0.42, m.dp(5.0), m.dp(2.5), pal.text);
+        c.fill_round_rect(px + m.dp(9.0), py + m.dp(19.0), pw * 0.28, m.dp(4.0), m.dp(2.0), pal.subtitle);
+        let (kx, ky) = (px + m.dp(9.0), py + m.dp(29.0));
+        let (kw, kh) = (pw - m.dp(18.0), m.dp(27.0));
+        c.fill_round_rect(kx, ky, kw, kh, m.dp(8.0), pal.card);
+        c.fill_round_rect(kx + m.dp(7.0), ky + m.dp(8.0), kw * 0.42, m.dp(4.0), m.dp(2.0), pal.text);
+        c.fill_round_rect(kx + m.dp(7.0), ky + m.dp(15.0), kw * 0.27, m.dp(3.5), m.dp(1.75), pal.subtitle);
+        let tw = m.dp(18.0);
+        let th = m.dp(9.0);
+        let tx = kx + kw - m.dp(7.0) - tw;
+        let ty = ky + kh / 2.0 - th / 2.0;
+        c.fill_round_rect(tx, ty, tw, th, th / 2.0, pal.accent);
+        c.fill_circle(tx + tw - th / 2.0, ty + th / 2.0, th / 2.0 - m.dp(1.2), pal.bg);
+        let name = theme_name(l, *kind);
+        c.text_top(&f.heading, name, x + m.dp(14.0), y + m.dp(82.0), m.row_title_px, pal.text, Some(w - m.dp(28.0)));
+        let note = match kind {
+            crate::theme::Kind::Obsidian => texts::theme::OBSIDIAN_NOTE,
+            crate::theme::Kind::Graphite => texts::theme::GRAPHITE_NOTE,
+            crate::theme::Kind::Midnight => texts::theme::MIDNIGHT_NOTE,
+            crate::theme::Kind::Dawn => texts::theme::DAWN_NOTE,
+        };
+        c.text_top(&f.body, l.pick(note), x + m.dp(14.0), y + m.dp(104.0), m.sub_px, pal.subtitle, Some(w - m.dp(28.0)));
+        if s.theme == *kind {
+            c.stroke_round_rect(x + m.dp(1.0), y + m.dp(1.0), w - m.dp(2.0), h - m.dp(2.0), m.dp(21.0), m.dp(2.0), pal.accent);
+        }
+        out.push(Hit { rect: Rect::new(x, y, w, h), action: Action::Theme(*kind) });
+    }
+    let grid_bottom = top + 2.0 * (h + gap) - gap;
+
+    // The colours the accent can take, in place of the theme's own.
+    let label = widgets::section(&mut c, t, f, grid_bottom + m.dp(18.0), l.pick(texts::theme::ACCENT));
+    let card_h = m.dp(74.0);
+    c.fill_round_rect(m.margin, label, m.w as f32 - m.margin * 2.0, card_h, m.card_radius, t.pal.card);
+    let accents = crate::theme::Accent::ALL;
+    let d = m.dp(34.0);
+    let n = (accents.len() - 1) as f32;
+    let span = m.w as f32 - m.margin * 2.0 - m.inner * 2.0 - d;
+    let step = span / n;
+    let cy = label + card_h / 2.0;
+    for (i, accent) in accents.iter().skip(1).enumerate() {
+        let ax = m.margin + m.inner + i as f32 * step + d / 2.0;
+        let color = accent.color(t.dark).unwrap_or(t.pal.accent);
+        c.fill_circle(ax, cy, d / 2.0, color);
+        if s.accent == *accent {
+            c.stroke_circle(ax, cy, d / 2.0 + m.dp(4.0), m.dp(2.0), t.pal.text);
+        }
+        let hit = m.dp(19.0);
+        out.push(Hit { rect: Rect::new(ax - hit, cy - hit, hit * 2.0, hit * 2.0), action: Action::Accent(*accent) });
+    }
+    let y = widgets::footnote(&mut c, t, f, label + card_h, l.pick(texts::theme::ACCENT_NOTE));
+    let y = widgets::footnote(&mut c, t, f, y, l.pick(texts::theme::NOTE));
+    let wall = match s.wallpaper {
+        1 => texts::wallpaper::RIDGE,
+        2 => texts::wallpaper::ORBIT,
+        3 => texts::wallpaper::DOTS,
+        _ => texts::wallpaper::NONE,
+    };
+    let wp = widgets::list(&mut c, t, f, y + m.dp(8.0), &[
+        Row::new(l.pick(texts::page::WALLPAPER)).trail(Trail::Value(l.pick(wall))),
+    ]);
+    out.extend(hits(&wp.rows, &[Action::Open(Screen::Wallpaper)]));
+    let follow = widgets::list(&mut c, t, f, wp.bottom + m.dp(8.0), &[
+        Row::new(l.pick(texts::theme::FOLLOW))
+            .subtitle(l.pick(texts::theme::FOLLOW_NOTE))
+            .trail(Trail::Switch(s.follow_system)),
+        Row::new(l.pick(texts::theme::NIGHT))
+            .subtitle(l.pick(texts::theme::NIGHT_NOTE))
+            .trail(Trail::Switch(s.night_theme)),
+    ]);
+    out.extend(hits(
+        &follow.rows,
+        &[Action::Toggle(Switch::FollowSystem), Action::Toggle(Switch::NightTheme)],
+    ));
+    Frame::new(t, fit(c, t, follow.bottom), out, l.pick(texts::page::APPEARANCE), top)
+}
+
+/// What a theme is called in `l`.
+fn theme_name(l: Lang, kind: crate::theme::Kind) -> &'static str {
+    l.pick(match kind {
+        crate::theme::Kind::Obsidian => texts::theme::OBSIDIAN,
+        crate::theme::Kind::Graphite => texts::theme::GRAPHITE,
+        crate::theme::Kind::Midnight => texts::theme::MIDNIGHT,
+        crate::theme::Kind::Dawn => texts::theme::DAWN,
+    })
+}
+
 pub fn screen_off(cx: &Ctx) -> Frame {
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
     let mut c = page(cx);
@@ -445,6 +1139,519 @@ pub fn screen_off(cx: &Ctx) -> Frame {
         widgets::footnote(&mut c, t, f, y, l.pick(texts::screen_off::STAYS_ON));
     }
     Frame::new(t, c, hits(&times.rows, &picks), l.pick(texts::page::SCREEN_TIMEOUT), top)
+}
+
+/// The clock told in twelve hours or twenty-four, for the status bar and
+/// the charging screen alike.
+pub fn time_format(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = page(cx);
+    let top = t.m.content_top;
+    let rows = [
+        Row::new(l.pick(texts::local::HOUR24)).trail(Trail::Check(!s.hour12)),
+        Row::new(l.pick(texts::local::HOUR12)).trail(Trail::Check(s.hour12)),
+    ];
+    let list = widgets::list(&mut c, t, f, top, &rows);
+    let y = widgets::footnote(&mut c, t, f, list.bottom, l.pick(texts::local::TIME_FORMAT_NOTE));
+    let picks = [Action::Hour12(false), Action::Hour12(true)];
+    Frame::new(t, fit(c, t, y), hits(&list.rows, &picks), l.pick(texts::local::TIME_FORMAT), top)
+}
+
+/// The date the charging screen shows, with the lunar date or without.
+pub fn aod_date_page(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = page(cx);
+    let top = t.m.content_top;
+    let rows: Vec<Row> = (0..AOD_DATES.len()).map(|k| Row::new(fmt::aod_date_name(l, k)).trail(Trail::Check(s.aod_date == k))).collect();
+    let list = widgets::list(&mut c, t, f, top, &rows);
+    let note = l.pick(texts::local::AOD_DATE_NOTE);
+    let y = widgets::footnote(&mut c, t, f, list.bottom, note);
+    let picks: Vec<Action> = (0..AOD_DATES.len()).map(Action::AodDate).collect();
+    Frame::new(t, fit(c, t, y), hits(&list.rows, &picks), l.pick(texts::local::ALWAYS_ON_DATE), top)
+}
+
+/// How the file manager orders the entries of a folder.
+pub fn file_sort_page(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let mut out = Vec::new();
+    let rows: Vec<Row> = SORT_KEYS.iter().map(|&k| Row::new(fmt::sort_name(l, k)).trail(Trail::Check(s.sort == k))).collect();
+    let y = widgets::section_first(&mut c, t, f, top, l.pick(texts::local::SORT_BY));
+    let list = widgets::list(&mut c, t, f, y, &rows);
+    let picks: Vec<Action> = (0..SORT_KEYS.len()).map(Action::SortKey).collect();
+    out.extend(hits(&list.rows, &picks));
+    let y = widgets::section(&mut c, t, f, list.bottom, l.pick(texts::local::SORT_ORDER));
+    let order = widgets::list(
+        &mut c,
+        t,
+        f,
+        y,
+        &[
+            Row::new(l.pick(texts::files::SORT_ASC)).trail(Trail::Check(!s.sort_desc)),
+            Row::new(l.pick(texts::files::SORT_DESC)).trail(Trail::Check(s.sort_desc)),
+        ],
+    );
+    out.extend(hits(&order.rows, &[Action::SortOrder(false), Action::SortOrder(true)]));
+    let y = widgets::footnote(&mut c, t, f, order.bottom, l.pick(texts::local::SORT_NOTE));
+    Frame::new(t, fit(c, t, y), out, l.pick(texts::local::FILE_SORTING), top)
+}
+
+/// The vbmeta flags of the slot: dm-verity, the bootloader's verification,
+/// and the swipe that writes them to both slots.
+pub fn avb_page(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = page(cx);
+    let top = t.m.content_top;
+    let mut out = Vec::new();
+    let status = match &s.avb {
+        None => l.pick(texts::local::AVB_READING).to_string(),
+        Some(Err(e)) => format!("{}: {e}", l.pick(texts::local::AVB_READ_FAILED)),
+        Some(Ok(st)) => format!(
+            "{}  ·  {}  ·  verity {}  verification {}",
+            st.partition,
+            if st.unlocked { l.pick(texts::local::AVB_UNLOCKED) } else { l.pick(texts::local::AVB_LOCKED) },
+            if st.verity { l.pick(texts::local::AVB_ON) } else { l.pick(texts::local::AVB_OFF) },
+            if st.verification { l.pick(texts::local::AVB_ON) } else { l.pick(texts::local::AVB_OFF) }
+        ),
+    };
+    let facts = widgets::list(&mut c, t, f, top, &[Row::new(status.as_str()).trail(Trail::None)]);
+    let mut y = facts.bottom + t.m.dp(10.0);
+    if matches!(s.avb.as_ref(), Some(Ok(_))) {
+        let verity = if s.avb_writable {
+            Trail::Switch(s.avb_verity)
+        } else {
+            Trail::Value(l.pick(if s.avb_verity { texts::local::AVB_ON } else { texts::local::AVB_OFF }))
+        };
+        let verification = if s.avb_writable && s.avb_verification_writable {
+            Trail::Switch(s.avb_verification)
+        } else {
+            Trail::Value(l.pick(if s.avb_verification { texts::local::AVB_ON } else { texts::local::AVB_OFF }))
+        };
+        let rows = [Row::new("dm-verity").trail(verity), Row::new(l.pick(texts::local::AVB_BOOT_VERIFICATION)).trail(verification)];
+        let switches = widgets::list(&mut c, t, f, y, &rows);
+        let mut actions = Vec::new();
+        if s.avb_writable {
+            actions.push(Action::Toggle(Switch::AvbVerity));
+        }
+        if s.avb_writable && s.avb_verification_writable {
+            actions.push(Action::Toggle(Switch::AvbVerification));
+        }
+        out.extend(hits(&switches.rows, &actions));
+        y = switches.bottom;
+    }
+    if let Some(Ok(st)) = &s.avb
+        && (s.avb_verity != st.verity || s.avb_verification != st.verification)
+    {
+        let (label, danger) = confirm_label(Confirm::Avb, s);
+        let track = widgets::confirm(&mut c, t, f, y + t.m.dp(28.0), label, danger, s.confirm);
+        out.push(Hit { rect: track, action: Action::Confirm(Confirm::Avb) });
+        y = track.y + track.h;
+    }
+    if let Some(said) = &s.avb_notice {
+        let note = widgets::footnote(&mut c, t, f, y, said);
+        y = note;
+    }
+    let note = l.pick(if !s.avb_writable {
+        texts::local::AVB_UNSUPPORTED
+    } else if !s.avb_verification_writable {
+        texts::local::AVB_VERITY_ONLY
+    } else {
+        texts::local::AVB_NOTE
+    });
+    let y = widgets::footnote(&mut c, t, f, y, note);
+    Frame::new(t, fit(c, t, y), out, "AVB", top)
+}
+
+/// The KMI KernelSU writes: one row each, the kernel's own picked first.
+pub fn kernel_su_kmi(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let status = match &s.kernel_su {
+        Some(Ok(status)) => status,
+        Some(Err(why)) => {
+            let mut row = Row::new(l.pick(texts::kernel_su::NOT_READ));
+            row.sub = Some(why.as_str());
+            let list = widgets::list(&mut c, t, f, top, &[row]);
+            return Frame::new(t, fit(c, t, list.bottom), Vec::new(), l.pick(texts::kernel_su::KMI), top);
+        }
+        None => {
+            let y = widgets::footnote(&mut c, t, f, top, l.pick(texts::kernel_su::READING));
+            return Frame::new(t, fit(c, t, y), Vec::new(), l.pick(texts::kernel_su::KMI), top);
+        }
+    };
+    let chosen = s.kernel_su_kmi.or(status.default).unwrap_or(0);
+    let labels: Vec<String> = status.kmis.iter().map(|k| format!("Android {} · {}", k.android, k.kernel)).collect();
+    let rows: Vec<Row> = labels
+        .iter()
+        .zip(&status.kmis)
+        .enumerate()
+        .map(|(at, (label, kmi))| Row::new(label).icon(BLUE, Icon::Layers).subtitle(&kmi.target).trail(Trail::Check(at == chosen)))
+        .collect();
+    let list = widgets::list(&mut c, t, f, top, &rows);
+    let out = hits(&list.rows, &(0..status.kmis.len()).map(Action::KernelSuKmi).collect::<Vec<_>>());
+    let y = widgets::footnote(&mut c, t, f, list.bottom, l.pick(texts::kernel_su::NOTE));
+    Frame::new(t, fit(c, t, y), out, l.pick(texts::kernel_su::KMI), top)
+}
+
+/// KernelSU's kernel module: the one its KMI carries, or a `kernelsu.ko`
+/// chosen from internal storage or a USB drive.
+pub fn kernel_su_module(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let mut out = Vec::new();
+    let current = s.kernel_su_ko.as_deref().unwrap_or_else(|| l.pick(texts::kernel_su::BUILT_IN));
+    let facts = [(l.pick(texts::kernel_su::LOCAL_MODULE), current.to_string())];
+    let mut y = widgets::info_card(&mut c, t, f, top, &facts);
+    y += t.m.dp(10.0);
+    let usb = match &s.usb_drive {
+        Some(UsbDrive::Shown) => texts::install::CHOOSE_ON_USB_DRIVE,
+        Some(UsbDrive::Unreadable(_)) => texts::usb_drive::UNREADABLE,
+        None => texts::usb_drive::WANTED,
+    };
+    // Internal storage opens with the data partition, which the decrypt
+    // page opens or tells why it does not.
+    let (storage, storage_action) = if s.data.storage_open() {
+        (texts::kernel_su::CHOOSE_KO, Action::Open(Screen::ChooseKo(Place::Storage)))
+    } else if s.data == Data::Erased {
+        (texts::data::ERASED, Action::Open(Screen::Decrypt))
+    } else {
+        (texts::decrypt::NEEDED, Action::Open(Screen::Decrypt))
+    };
+    let rows = [
+        Row::new(place_name(l, Place::Storage)).icon(BLUE, Icon::Phone).subtitle(l.pick(storage)),
+        Row::new(place_name(l, Place::UsbDrive)).icon(PURPLE, Icon::UsbDrive).subtitle(l.pick(usb)),
+        Row::new(l.pick(texts::kernel_su::BUILT_IN)).icon(BLUE, Icon::Layers).trail(Trail::Check(s.kernel_su_ko.is_none())),
+    ];
+    let list = widgets::list(&mut c, t, f, y, &rows);
+    out.extend(hits(&list.rows, &[
+        storage_action,
+        Action::Open(Screen::ChooseKo(Place::UsbDrive)),
+        Action::KernelSuModuleBuiltIn,
+    ]));
+    let y = widgets::footnote(&mut c, t, f, list.bottom, l.pick(texts::kernel_su::KO_NOTE));
+    Frame::new(t, fit(c, t, y), out, l.pick(texts::kernel_su::LOCAL_MODULE), top)
+}
+
+/// KernelSU's payloads: the KMI the kernel picks first, any other the user
+/// chooses, and the swipe that writes the chosen one into the current slot.
+pub fn kernel_su(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let mut out = Vec::new();
+    let status = match &s.kernel_su {
+        None => {
+            let y = widgets::footnote(&mut c, t, f, top, l.pick(texts::kernel_su::READING));
+            return Frame::new(t, fit(c, t, y), out, l.pick(texts::kernel_su::TITLE), top);
+        }
+        Some(Err(why)) => {
+            let mut row = Row::new(l.pick(texts::kernel_su::NOT_READ));
+            row.sub = Some(why.as_str());
+            let list = widgets::list(&mut c, t, f, top, &[row]);
+            return Frame::new(t, fit(c, t, list.bottom), out, l.pick(texts::kernel_su::TITLE), top);
+        }
+        Some(Ok(status)) => status,
+    };
+    let chosen = s.kernel_su_kmi.or(status.default).unwrap_or(0);
+    let picked = status.kmis.get(chosen);
+    let state = l.pick(if status.installed { texts::kernel_su::INSTALLED } else { texts::kernel_su::NOT_INSTALLED }).to_string();
+    let facts = [
+        (l.pick(texts::kernel_su::STATUS), state),
+        (l.pick(texts::fonts::VERSION), status.version.clone().unwrap_or_else(|| l.pick(texts::kernel_su::NONE).to_string())),
+        (l.pick(texts::kernel_su::TARGET), picked.map(|k| k.target.clone()).unwrap_or_default()),
+    ];
+    let mut y = widgets::info_card(&mut c, t, f, top, &facts);
+    y += t.m.dp(10.0);
+    let kmi_value = picked.map(|k| k.id.clone()).unwrap_or_else(|| l.pick(texts::kernel_su::NONE).to_string());
+    let kmi = widgets::list(
+        &mut c,
+        t,
+        f,
+        y,
+        &[Row::new(l.pick(texts::kernel_su::KMI)).icon(BLUE, Icon::Layers).trail(Trail::Value(&kmi_value))],
+    );
+    out.extend(hits(&kmi.rows, &[Action::Open(Screen::KernelSuKmi)]));
+    y = kmi.bottom + t.m.card_gap;
+    let module_value = s
+        .kernel_su_ko
+        .as_deref()
+        .and_then(|path| Path::new(path).file_name().map(|name| name.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| l.pick(texts::kernel_su::BUILT_IN).to_string());
+    let module = widgets::list(
+        &mut c,
+        t,
+        f,
+        y,
+        &[Row::new(l.pick(texts::kernel_su::LOCAL_MODULE)).icon(BLUE, Icon::Layers).trail(Trail::Value(&module_value))],
+    );
+    out.extend(hits(&module.rows, &[Action::Open(Screen::KernelSuModule)]));
+    y = module.bottom + t.m.card_gap;
+
+    if let Some(job) = &s.kernel_su_job {
+        let (title, detail, done) = match &job.outcome {
+            None => (l.pick(texts::kernel_su::WORKING), picked.map(|k| format!("{} · {}", k.id, k.target)).unwrap_or_default(), None),
+            Some(KernelSuEnd::Failed(_)) => (l.pick(texts::kernel_su::FAILED), String::new(), Some(0.0)),
+            Some(KernelSuEnd::Installed { target, .. } | KernelSuEnd::Restored { target }) => {
+                (l.pick(texts::common::DONE), target.clone(), Some(1.0))
+            }
+        };
+        y = widgets::progress_card(&mut c, t, f, y, title, &detail, done);
+        if let Some(outcome) = &job.outcome {
+            let said = match outcome {
+                KernelSuEnd::Installed { target, backup, manager } => {
+                    format!("{} {target} · {backup} · {manager}", l.pick(texts::kernel_su::INSTALLED_TO))
+                }
+                KernelSuEnd::Restored { target } => format!("{} {target}", l.pick(texts::kernel_su::RESTORED)),
+                KernelSuEnd::Failed(why) => format!("{} {why}", l.pick(texts::kernel_su::FAILED)),
+            };
+            y = widgets::footnote(&mut c, t, f, y, &said);
+        }
+        if let Some(version) = &job.fetched {
+            let said = format!("{} {version}", l.pick(texts::kernel_su::DOWNLOADED));
+            y = widgets::footnote(&mut c, t, f, y, &said);
+        }
+        if let Some(why) = &job.fallback {
+            let said = format!("{} {why}", l.pick(texts::kernel_su::FALLBACK));
+            y = widgets::footnote(&mut c, t, f, y, &said);
+        }
+        let y = widgets::footnote(&mut c, t, f, y, l.pick(texts::kernel_su::NOTE));
+        return Frame::new(t, fit(c, t, y), out, l.pick(texts::kernel_su::TITLE), top);
+    }
+
+    let online = widgets::list(
+        &mut c,
+        t,
+        f,
+        y,
+        &[Row::new(l.pick(texts::kernel_su::ONLINE)).icon(BLUE, Icon::Globe).trail(Trail::Switch(s.kernel_su_online))],
+    );
+    out.extend(hits(&online.rows, &[Action::Toggle(Switch::KernelSuOnline)]));
+    y = online.bottom + t.m.card_gap;
+    y = widgets::footnote(&mut c, t, f, y, l.pick(texts::kernel_su::ONLINE_NOTE));
+
+    if status.has_backup {
+        let restore_target = status.backup_target.as_deref().or_else(|| picked.map(|k| k.target.as_str())).unwrap_or("boot");
+        let restore_label = texts::kernel_su::restore_target(l, restore_target);
+        let restore = widgets::list(&mut c, t, f, y, &[Row::new(&restore_label).icon(BLUE, Icon::Restore)]);
+        out.extend(hits(&restore.rows, &[Action::RestoreKernelSu]));
+        y = restore.bottom + t.m.card_gap;
+    }
+
+    let (label, danger) = confirm_label(Confirm::KernelSu, s);
+    let track = widgets::confirm(&mut c, t, f, y + t.m.dp(18.0), label, danger, s.confirm);
+    out.push(Hit { rect: track, action: Action::Confirm(Confirm::KernelSu) });
+    y = track.y + track.h;
+    y = widgets::footnote(&mut c, t, f, y + t.m.dp(8.0), l.pick(texts::kernel_su::NOTE));
+    Frame::new(t, fit(c, t, y), out, l.pick(texts::kernel_su::TITLE), top)
+}
+
+/// Magisk's boot patcher: the current slot, the target Magisk picks, and the
+/// swipe that writes it.
+pub fn magisk(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let mut out = Vec::new();
+    let status = match &s.magisk {
+        None => {
+            let y = widgets::footnote(&mut c, t, f, top, l.pick(texts::kernel_su::READING));
+            return Frame::new(t, fit(c, t, y), out, l.pick(texts::magisk::TITLE), top);
+        }
+        Some(Err(why)) => {
+            let mut row = Row::new(l.pick(texts::kernel_su::NOT_READ));
+            row.sub = Some(why.as_str());
+            let list = widgets::list(&mut c, t, f, top, &[row]);
+            return Frame::new(t, fit(c, t, list.bottom), out, l.pick(texts::magisk::TITLE), top);
+        }
+        Some(Ok(status)) => status,
+    };
+    let state = l.pick(if status.installed { texts::kernel_su::INSTALLED } else { texts::kernel_su::NOT_INSTALLED }).to_string();
+    let facts = [
+        (l.pick(texts::kernel_su::STATUS), state),
+        (l.pick(texts::fonts::VERSION), status.version.clone().unwrap_or_else(|| l.pick(texts::kernel_su::NONE).to_string())),
+        (l.pick(texts::kernel_su::TARGET), status.target.clone()),
+    ];
+    let mut y = widgets::info_card(&mut c, t, f, top, &facts);
+    y += t.m.dp(10.0);
+
+    if let Some(job) = &s.magisk_job {
+        let title = l.pick(texts::magisk::WORKING);
+        y = widgets::progress_card(&mut c, t, f, y, title, &status.target, None);
+        if let Some(outcome) = &job.outcome {
+            let said = match outcome {
+                KernelSuEnd::Installed { target, backup, manager } => {
+                    format!("{} {target} · {backup} · {manager}", l.pick(texts::kernel_su::INSTALLED_TO))
+                }
+                KernelSuEnd::Restored { target } => format!("{} {target}", l.pick(texts::kernel_su::RESTORED)),
+                KernelSuEnd::Failed(why) => format!("{} {why}", l.pick(texts::kernel_su::FAILED)),
+            };
+            y = widgets::footnote(&mut c, t, f, y, &said);
+        }
+        let y = widgets::footnote(&mut c, t, f, y, l.pick(texts::magisk::NOTE));
+        return Frame::new(t, fit(c, t, y), out, l.pick(texts::magisk::TITLE), top);
+    }
+
+    if status.has_backup {
+        let restore_target = status.backup_target.as_deref().unwrap_or(&status.target);
+        let restore_label = texts::kernel_su::restore_target(l, restore_target);
+        let restore = widgets::list(&mut c, t, f, y, &[Row::new(&restore_label).icon(BLUE, Icon::Restore)]);
+        out.extend(hits(&restore.rows, &[Action::RestoreMagisk]));
+        y = restore.bottom + t.m.card_gap;
+    }
+
+    let (label, danger) = confirm_label(Confirm::Magisk, s);
+    let track = widgets::confirm(&mut c, t, f, y + t.m.dp(18.0), label, danger, s.confirm);
+    out.push(Hit { rect: track, action: Action::Confirm(Confirm::Magisk) });
+    y = track.y + track.h;
+    y = widgets::footnote(&mut c, t, f, y + t.m.dp(8.0), l.pick(texts::magisk::NOTE));
+    Frame::new(t, fit(c, t, y), out, l.pick(texts::magisk::TITLE), top)
+}
+
+/// The modules the phone's own system loads, each with its switch.
+pub fn modules(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let mut out = Vec::new();
+    let mut rows = Vec::new();
+    let mut opens = Vec::new();
+    match &s.modules {
+        None => rows.push(Row::new(l.pick(texts::modules::READING))),
+        Some(Err(why)) => {
+            let mut row = Row::new(l.pick(texts::modules::NOT_READ));
+            row.sub = Some(why.as_str());
+            rows.push(row);
+        }
+        Some(Ok(list)) if list.is_empty() => rows.push(Row::new(l.pick(texts::modules::EMPTY))),
+        Some(Ok(list)) => {
+            for (at, m) in list.iter().enumerate() {
+                let sub = match (m.editable, m.enabled, m.removing, m.pending, m.note.is_empty()) {
+                    (false, ..) => l.pick(texts::modules::READ_ONLY),
+                    (true, _, true, _, _) => l.pick(texts::modules::REMOVING),
+                    (true, true, false, true, _) => l.pick(texts::modules::PENDING),
+                    (true, false, false, _, _) => l.pick(texts::local::AVB_OFF),
+                    (true, true, false, false, false) => m.note.as_str(),
+                    (true, true, false, false, true) => m.about.as_str(),
+                };
+                let trail = if m.editable { Trail::Switch(m.enabled) } else { Trail::None };
+                rows.push(Row::new(&m.name).icon(BLUE, Icon::Layers).subtitle(sub).trail(trail));
+                opens.push(Action::ModuleOpen(at));
+            }
+        }
+    }
+    let list = widgets::list(&mut c, t, f, top, &rows);
+    out.extend(hits(&list.rows, &opens));
+    // The switch is part of the row that opens the module, so its own
+    // touch target goes over the row: the switch turns it off and on, the
+    // rest of the row opens it.
+    for (at, row) in list.rows.iter().enumerate() {
+        if matches!(s.modules.as_ref(), Some(Ok(list)) if list.get(at).is_some_and(|m| m.editable)) {
+            let w = t.m.dp(88.0);
+            out.push(Hit { rect: Rect::new(row.x + row.w - w, row.y, w, row.h), action: Action::ModuleToggle(at) });
+        }
+    }
+    let y = widgets::footnote(&mut c, t, f, list.bottom, l.pick(texts::modules::NOTE));
+    Frame::new(t, fit(c, t, y), out, l.pick(texts::modules::TITLE), top)
+}
+
+/// One module: what it says of itself, its switch, and its removal mark.
+pub fn module_info(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let at = s.module_at.unwrap_or(0);
+    let picked = match &s.modules {
+        Some(Ok(list)) => list.get(at),
+        _ => None,
+    };
+    let Some(m) = picked else {
+        return Frame::new(t, c, Vec::new(), l.pick(texts::modules::TITLE), top);
+    };
+    let state = match (m.enabled, m.removing) {
+        (true, true) => l.pick(texts::modules::REMOVING),
+        (true, false) => l.pick(texts::local::AVB_ON),
+        (false, _) => l.pick(texts::local::AVB_OFF),
+    };
+    let facts = [
+        (l.pick(texts::fonts::VERSION), m.note.clone()),
+        (l.pick(texts::kernel_su::STATUS), state.to_string()),
+        (l.pick(texts::common::LOCATION), format!("/data/adb/modules/{}", m.id)),
+    ];
+    let y = widgets::info_card(&mut c, t, f, top, &facts);
+    if !m.editable {
+        let y = widgets::footnote(&mut c, t, f, y + t.m.dp(10.0), l.pick(texts::modules::READ_ONLY));
+        return Frame::new(t, fit(c, t, y), Vec::new(), l.pick(texts::modules::TITLE), top);
+    }
+    let switch_label = l.pick(if m.enabled { texts::modules::TURN_OFF } else { texts::modules::TURN_ON });
+    let switched =
+        widgets::list(&mut c, t, f, y + t.m.dp(10.0), &[Row::new(switch_label).icon(BLUE, Icon::Layers).trail(Trail::Switch(m.enabled))]);
+    let remove_label = l.pick(if m.removing { texts::modules::KEEP } else { texts::modules::UNINSTALL });
+    let removed = widgets::list(
+        &mut c,
+        t,
+        f,
+        switched.bottom + t.m.card_gap,
+        &[Row::new(remove_label).icon(RED, Icon::Wipe).tint(t.pal.danger).trail(Trail::None)],
+    );
+    let mut out = hits(&switched.rows, &[Action::ModuleToggle(at)]);
+    out.extend(hits(&removed.rows, &[Action::ModuleRemove(at)]));
+    let y = widgets::footnote(&mut c, t, f, removed.bottom, l.pick(texts::modules::UNINSTALL_NOTE));
+    Frame::new(t, fit(c, t, y), out, l.pick(texts::modules::TITLE), top)
+}
+
+/// What flashing and decrypting have said, this phone's own details, and
+/// the output as a terminal shows it: plain lines on a card.
+pub fn output(cx: &Ctx) -> Frame {
+    let (t, f, i, s, l) = (cx.t, cx.f, cx.info, cx.state, cx.state.lang);
+    let m = &t.m;
+    let mut said = Vec::new();
+    let mut phone = format!("{} ({})", i.model, i.codename);
+    if let Some(v) = &i.os_version {
+        phone.push_str(&format!(" · {v}"));
+    }
+    if let Some(v) = &i.android {
+        phone.push_str(&format!(" · Android {v}"));
+    }
+    if let Some(slot) = i.slot {
+        phone.push_str(&format!(" · {}", slot.letter()));
+    }
+    said.push(format!("# {phone}"));
+    said.push(format!("# {}: {}", l.pick(texts::local::OUTPUT_DATA_PARTITION), fmt::data(l, &s.data)));
+    said.push("-".repeat(44));
+    if s.output.is_empty() {
+        said.push(l.pick(texts::local::OUTPUT_EMPTY).to_string());
+    } else {
+        said.extend(s.output.iter().cloned());
+    }
+    let probe = Canvas::new(1, 1);
+    let text_w = m.w as f32 - m.margin * 2.0 - m.inner * 2.0;
+    let px = m.dp(11.5);
+    let mut lines: Vec<(bool, String)> = Vec::new();
+    for line in &said {
+        let mono = line.is_ascii();
+        let face = if mono { &f.mono } else { &f.body };
+        for part in widgets::wrap(&probe, face, line, px, text_w) {
+            lines.push((mono, part));
+        }
+    }
+    let pitch = m.dp(16.0);
+    let top = t.m.content_top;
+    let h = top + m.dp(12.0) + pitch * lines.len() as f32 + m.dp(12.0) + m.margin;
+    let mut c = Canvas::new(m.w, h.ceil() as u32);
+    c.fill_rect(0.0, 0.0, m.w as f32, h, t.pal.bg);
+    let card_h = h - top - m.margin;
+    let (x, w) = (m.margin, m.w as f32 - m.margin * 2.0);
+    c.fill_round_rect(x, top, w, card_h, m.card_radius, t.pal.card);
+    c.stroke_round_rect(x, top, w, card_h, m.card_radius, m.dp(0.8), t.pal.track);
+    for (k, (mono, line)) in lines.iter().enumerate() {
+        let face = if *mono { &f.mono } else { &f.body };
+        let ink = if line.starts_with('!') { t.pal.danger } else if line.starts_with('#') || line.starts_with('-') { t.pal.subtitle } else { t.pal.text };
+        c.text(face, line, x + m.inner, top + m.dp(12.0) + pitch * (k as f32 + 0.8), px, ink, Some(text_w));
+    }
+    Frame::new(t, c, Vec::new(), l.pick(texts::local::OUTPUT_TITLE), top)
 }
 
 /// Mount manager: the slot's partitions, each with a switch to mount it
@@ -510,21 +1717,103 @@ const AUTHOR: &str = "© 2026 Kirk Lin";
 /// hardware and link cards scrolling over it. Only the cards are drawn
 /// here; the canvas is clear wherever the field shows.
 pub fn about(cx: &Ctx) -> Frame {
-    let (t, f) = (cx.t, cx.f);
+    let (t, f, i, l) = (cx.t, cx.f, cx.info, cx.state.lang);
     let m = &t.m;
-    // The page is drawn whole, under the field: laid out first to learn
-    // how tall it comes to, then drawn that tall.
-    let (_, _, bottom) = about_cards(cx, &mut Canvas::band(m.w, m.h * 3, 0..0, 0..0, Rgba { r: 0, g: 0, b: 0, a: 0 }));
-    let mut c = Canvas::new(m.w, fitted(t, bottom));
-    let (out, summary_top, bottom) = about_cards(cx, &mut c);
-    let canvas = fit(c, t, bottom);
-    let art = HeroArt {
-        wordmark: widgets::wordmark(t, f, "Skyward", m.dp(233.7), m.dp(37.8)),
-        version: widgets::version_line(t, f, VERSION),
-        author: widgets::author_line(t, f, AUTHOR),
-        runs: canvas.runs(),
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let top = m.content_top;
+    let (x, inner) = (m.margin, m.inner);
+    let w = m.w as f32 - m.margin * 2.0;
+
+    // The identity card: the name, the codename and what state the phone is
+    // in right now, with the phone's outline at the right.
+    let hh = m.dp(118.0);
+    c.fill_round_rect(x, top, w, hh, m.card_radius, t.pal.card);
+    let room = w - inner * 2.0 - m.dp(64.0);
+    c.text_top(&f.title, &i.model, x + inner, top + m.dp(20.0), m.dp(22.0), t.pal.text, Some(room));
+    c.text_top(&f.body, &i.codename, x + inner, top + m.dp(48.0), m.sub_px, t.pal.subtitle, Some(room));
+    let slot = i.slot.map(|s| s.letter()).unwrap_or("");
+    let lock = match i.boot.unlocked {
+        Some(true) => l.pick(texts::specs::UNLOCKED),
+        Some(false) => l.pick(texts::specs::LOCKED),
+        None => "",
     };
-    Frame { header: false, hero: Some(art), ..Frame::new(t, canvas, out, cx.state.lang.pick(texts::page::ABOUT), summary_top) }
+    let data = fmt::data(l, &cx.state.data).to_string();
+    let mut state = format!("{} {}", l.pick(texts::slot::CURRENT), slot);
+    for part in [data.as_str(), lock] {
+        if !part.is_empty() {
+            state.push_str(" \u{b7} ");
+            state.push_str(part);
+        }
+    }
+    c.text_top(&f.body, &state, x + inner, top + m.dp(76.0), m.sub_px, t.pal.accent, Some(room));
+    icons::glyph(&mut c, Icon::Phone, x + w - inner - m.dp(26.0), top + m.dp(48.0), m.dp(50.0), t.pal.chevron);
+    let mut y = top + hh + m.card_gap;
+
+    // The system the phone runs.
+    y = widgets::section(&mut c, t, f, y, l.pick(texts::about::SYSTEM));
+    let version = i.os_version.clone().unwrap_or_default();
+    let android = i.android.clone().unwrap_or_default();
+    let rows = [
+        Row::new(l.pick(texts::specs::OS_VERSION)).trail(Trail::Value(&version)),
+        Row::new(l.pick(texts::specs::ANDROID_VERSION)).trail(Trail::Value(&android)),
+        Row::new(l.pick(texts::specs::KERNEL_VERSION)).trail(Trail::Value(i.kernel.as_deref().unwrap_or_default())),
+    ];
+    let system = widgets::list(&mut c, t, f, y, &rows);
+    y = system.bottom + m.card_gap;
+
+    // Skyward itself, and where its licences are.
+    y = widgets::section(&mut c, t, f, y, "Skyward");
+    let built = env!("SKYWARD_BUILD_TIME");
+    let by = env!("SKYWARD_BUILD_BY");
+    let rows = [
+        Row::new(l.pick(texts::specs::RECOVERY_VERSION)).trail(Trail::Value(VERSION)),
+        Row::new(l.pick(texts::local::BUILT_BY)).trail(Trail::Value(by)),
+        Row::new(l.pick(texts::local::BUILT_AT)).trail(Trail::Value(built)),
+        Row::new(l.pick(texts::page::LICENSE)),
+    ];
+    let sky = widgets::list(&mut c, t, f, y, &rows);
+    out.extend(hits(&sky.rows[3..], &[Action::Open(Screen::License)]));
+    y = sky.bottom + m.card_gap;
+
+    // What it runs on.
+    y = widgets::section(&mut c, t, f, y, l.pick(texts::about::BATTERY_STORAGE));
+    let storage = i.storage.as_ref().map(|s| fmt::storage_used(s).unwrap_or_else(|| fmt::capacity(s.total))).unwrap_or_default();
+    let level = i.battery.as_ref().map(|b| fmt::level(l, b)).unwrap_or_default();
+    let wear = i.battery.as_ref().and_then(|b| fmt::wear(l, b));
+    let cycles = i.battery.as_ref().and_then(|b| b.cycles).map(|n| n.to_string());
+    let temp = i.battery.as_ref().and_then(|b| b.temp).map(fmt::celsius);
+    let cpu = i.temperatures.cpu.map(fmt::celsius);
+    let wifi = i.temperatures.wifi.map(fmt::celsius);
+    let mut rows = vec![Row::new(l.pick(texts::about::BATTERY)).trail(Trail::Value(&level))];
+    if let Some(wear) = &wear {
+        rows.push(Row::new(l.pick(texts::specs::HEALTH)).trail(Trail::Value(wear.as_str())));
+    }
+    if let Some(cycles) = &cycles {
+        rows.push(Row::new(l.pick(texts::specs::CHARGE_CYCLES)).trail(Trail::Value(cycles.as_str())));
+    }
+    if let Some(temp) = &temp {
+        rows.push(Row::new(l.pick(texts::specs::TEMPERATURE)).trail(Trail::Value(temp.as_str())));
+    }
+    if let Some(cpu) = &cpu {
+        rows.push(Row::new(l.pick(texts::specs::CPU_TEMPERATURE)).trail(Trail::Value(cpu.as_str())));
+    }
+    if let Some(wifi) = &wifi {
+        rows.push(Row::new(l.pick(texts::specs::WIFI_TEMPERATURE)).trail(Trail::Value(wifi.as_str())));
+    }
+    rows.push(Row::new(l.pick(texts::specs::STORAGE)).trail(Trail::Value(&storage)));
+    let power = widgets::list(&mut c, t, f, y, &rows);
+    y = power.bottom + m.card_gap;
+
+    // The whole spec sheet, one tap down.
+    let more = widgets::list(&mut c, t, f, y, &[
+        Row::new(l.pick(texts::page::SPECS)),
+        Row::new(l.pick(texts::page::LOGS)),
+    ]);
+    out.extend(hits(&more.rows, &[Action::Open(Screen::Specs), Action::Open(Screen::Logs)]));
+    y = more.bottom;
+
+    Frame::new(t, c.crop_height(fitted(t, y)), out, l.pick(texts::page::ABOUT), top)
 }
 
 /// The phone's processor by its marketing name in `l`, from the phone's
@@ -533,141 +1822,91 @@ fn soc(l: Lang, i: &DeviceInfo) -> Option<&str> {
     i.soc.as_ref().map(|n| l.among(n.hans.as_str(), n.hant.as_str(), n.en.as_str()))
 }
 
-/// The About page's cards on `c`: what touching them does, where the
-/// first starts, and where the last ends.
-fn about_cards(cx: &Ctx, c: &mut Canvas) -> (Vec<Hit>, f32, f32) {
-    let (t, f, i, l) = (cx.t, cx.f, cx.info, cx.state.lang);
-    let m = &t.m;
-    let tone = Tone::hero(t);
-    let mut out = Vec::new();
-
-    // The storage leads on to all the specs; where it is not known, the
-    // model does.
-    let storage = i.storage.as_ref().map(|s| fmt::storage_used(s).unwrap_or_else(|| fmt::capacity(s.total)));
-    let mut facts = vec![Fact { title: l.pick(texts::specs::MODEL), value: i.model.clone(), link: storage.is_none() }];
-    if let Some(storage) = storage {
-        facts.push(Fact { title: l.pick(texts::specs::STORAGE), value: storage, link: true });
-    }
-    let link = facts.len() - 1;
-    if let Some(v) = &i.os_version {
-        facts.push(Fact { title: l.pick(texts::specs::OS_VERSION), value: v.clone(), link: false });
-    }
-    if let Some(r) = &i.android {
-        facts.push(Fact { title: l.pick(texts::specs::ANDROID_VERSION), value: r.clone(), link: false });
-    }
-    let summary = widgets::facts(c, t, f, m.dp(490.7), &facts, &tone);
-    out.push(Hit { rect: summary.rows[link], action: Action::Open(Screen::Specs) });
-
-    let mut specs = Vec::new();
-    if let Some(processor) = soc(l, i).map(str::to_string).or_else(|| i.cpu.as_ref().map(|cpu| fmt::cpu(l, cpu))) {
-        specs.push((l.pick(texts::specs::PROCESSOR), processor));
-    }
-    if let Some(ram) = i.ram_kib {
-        specs.push((l.pick(texts::specs::RAM), fmt::ram(ram)));
-    }
-    if let Some(design) = i.battery.as_ref().and_then(|b| b.design) {
-        specs.push((l.pick(texts::specs::BATTERY_CAPACITY), fmt::mah(design)));
-    }
-    if let Some(d) = i.screen {
-        specs.push((l.pick(texts::specs::SCREEN_SIZE), fmt::inches(d)));
-    }
-    if let Some(p) = i.panel {
-        specs.push((l.pick(texts::specs::RESOLUTION), fmt::panel(p)));
-    }
-    let y = widgets::spec_card(c, t, f, summary.bottom + m.card_gap, &fmt::model_lines(&i.model), &specs, &tone);
-    let links = widgets::list_toned(c, t, f, y + m.card_gap, &[Row::new(l.pick(texts::page::SPECS)), Row::new(l.pick(texts::page::LOGS))], &tone);
-    out.extend(hits(&links.rows, &[Action::Open(Screen::Specs), Action::Open(Screen::Logs)]));
-    (out, summary.rows[0].y, links.bottom)
-}
-
 /// Every reading the recovery has, modelled on the stock「全部参数与信息」.
 pub fn specs(cx: &Ctx) -> Frame {
     let (t, f, i, l) = (cx.t, cx.f, cx.info, cx.state.lang);
     let gap = t.m.card_gap;
     let mut c = long_page(cx);
     let mut out = Vec::new();
-    // This page leaves more room under the title than the settings pages.
-    let top = t.m.dp(188.0);
+    let top = t.m.content_top;
 
-    let mut grid = vec![Spec { icon: Outline::Phone, label: l.pick(texts::specs::MODEL), value: fmt::model_lines(&i.model) }];
-    if let Some(design) = i.battery.as_ref().and_then(|b| b.design) {
-        grid.push(Spec { icon: Outline::Battery, label: l.pick(texts::specs::BATTERY_CAPACITY), value: fmt::mah(design) });
-    }
+    let mut rows: Vec<(&str, String)> = vec![
+        (l.pick(texts::specs::MODEL), i.model.clone()),
+        (l.pick(texts::specs::CODENAME), i.codename.clone()),
+    ];
     let cpu = match (soc(l, i), i.cpu.as_ref().map(|cpu| fmt::cpu(l, cpu))) {
         (Some(soc), Some(cpu)) => Some(format!("{soc}\n{cpu}")),
         (Some(soc), None) => Some(soc.to_string()),
         (None, cpu) => cpu,
     };
     if let Some(cpu) = cpu {
-        grid.push(Spec { icon: Outline::Chip, label: l.pick(texts::specs::PROCESSOR), value: cpu });
+        rows.push((l.pick(texts::specs::PROCESSOR), cpu));
     }
     if let Some(ram) = i.ram_kib {
-        grid.push(Spec { icon: Outline::Memory, label: l.pick(texts::specs::RAM), value: fmt::ram(ram) });
+        rows.push((l.pick(texts::specs::RAM), fmt::ram(ram)));
     }
     if let Some(p) = i.panel {
-        grid.push(Spec { icon: Outline::Resolution, label: l.pick(texts::specs::RESOLUTION), value: fmt::panel(p) });
+        rows.push((l.pick(texts::specs::RESOLUTION), fmt::panel(p)));
     }
-    if let Some(d) = i.screen {
-        grid.push(Spec { icon: Outline::Screen, label: l.pick(texts::specs::SCREEN_SIZE), value: fmt::inches(d) });
+    if let Some(screen) = i.screen {
+        rows.push((l.pick(texts::specs::SCREEN_SIZE), fmt::inches(screen)));
     }
     if let Some(storage) = &i.storage {
-        grid.push(Spec { icon: Outline::Storage, label: l.pick(texts::specs::STORAGE_CAPACITY), value: fmt::capacity(storage.total) });
+        rows.push((l.pick(texts::specs::STORAGE), fmt::capacity(storage.total)));
     }
-    grid.push(Spec { icon: Outline::Tag, label: l.pick(texts::specs::CODENAME), value: i.codename.clone() });
-    let mut y = widgets::spec_grid(&mut c, t, f, top, &grid);
-
+    if let Some(b) = &i.battery {
+        if let Some(design) = b.design {
+            rows.push((l.pick(texts::specs::BATTERY_CAPACITY), fmt::mah(design)));
+        }
+        if let Some(temp) = b.temp {
+            rows.push((l.pick(texts::specs::TEMPERATURE), fmt::celsius(temp)));
+        }
+        if let Some(wear) = fmt::wear(l, b) {
+            rows.push((l.pick(texts::specs::HEALTH), wear));
+        }
+        if let Some(cycles) = b.cycles {
+            rows.push((l.pick(texts::specs::CHARGE_CYCLES), texts::specs::cycles(l, cycles)));
+        }
+        if let Some(voltage) = b.voltage {
+            rows.push((l.pick(texts::specs::VOLTAGE), fmt::volts(voltage)));
+        }
+    }
+    if let Some(t) = i.temperatures.cpu {
+        rows.push((l.pick(texts::specs::CPU_TEMPERATURE), fmt::celsius(t)));
+    }
+    if let Some(t) = i.temperatures.wifi {
+        rows.push((l.pick(texts::specs::WIFI_TEMPERATURE), fmt::celsius(t)));
+    }
     if let Some(v) = &i.os_version {
-        y = widgets::info_card(&mut c, t, f, y + gap, &[(l.pick(texts::specs::OS_VERSION), v.clone())]);
+        rows.push((l.pick(texts::specs::OS_VERSION), v.clone()));
     }
     if let Some(r) = &i.android {
-        y = widgets::info_card(&mut c, t, f, y + gap, &[(l.pick(texts::specs::ANDROID_VERSION), fmt::android(l, r, i.security_patch.as_ref()))]);
+        rows.push((l.pick(texts::specs::ANDROID_VERSION), fmt::android(l, r, i.security_patch.as_ref())));
     }
-    let mut versions = vec![(l.pick(texts::specs::RECOVERY_VERSION), format!("Skyward {VERSION}"))];
     if let Some(kernel) = &i.kernel {
-        versions.push((l.pick(texts::specs::KERNEL_VERSION), kernel.clone()));
+        rows.push((l.pick(texts::specs::KERNEL_VERSION), kernel.clone()));
     }
-    y = widgets::info_card(&mut c, t, f, y + gap, &versions);
-
-    let mut boot = Vec::new();
     if let Some(s) = i.slot {
-        boot.push((l.pick(texts::slot::CURRENT), s.letter().to_string()));
-        boot.push((l.pick(texts::page::UPDATE), fmt::snapshot(l, &i.snapshot).to_string()));
+        rows.push((l.pick(texts::slot::CURRENT), s.letter().to_string()));
+        rows.push((l.pick(texts::page::UPDATE), fmt::snapshot(l, &i.snapshot).to_string()));
     }
     if let Some(unlocked) = i.boot.unlocked {
         let state = if unlocked { texts::specs::UNLOCKED } else { texts::specs::LOCKED };
-        boot.push(("Bootloader", l.pick(state).to_string()));
+        rows.push(("Bootloader", l.pick(state).to_string()));
     }
     if let Some(v) = &i.boot.verified {
-        boot.push((l.pick(texts::specs::VERIFIED_BOOT), fmt::verified(l, v)));
+        rows.push((l.pick(texts::specs::VERIFIED_BOOT), fmt::verified(l, v)));
     }
-    boot.push((l.pick(texts::specs::DATA_PARTITION), fmt::data(l, &cx.state.data).to_string()));
-    y = widgets::info_card(&mut c, t, f, y + gap, &boot);
+    rows.push((l.pick(texts::specs::DATA_PARTITION), fmt::data(l, &cx.state.data).to_string()));
+    let root = match (&i.root.solution, &i.root.partition) {
+        (Some(solution), Some(partition)) => format!("{solution} / {partition}"),
+        (Some(solution), None) => solution.clone(),
+        _ => l.pick(texts::specs::NOT_INSTALLED).to_string(),
+    };
+    rows.push((l.pick(texts::specs::ROOT), root));
+    rows.push(("Skyward", VERSION.to_string()));
 
-    if let Some(b) = &i.battery {
-        let mut rows = vec![(l.pick(texts::specs::LEVEL), fmt::level(l, b))];
-        if let Some(v) = b.temp {
-            rows.push((l.pick(texts::specs::TEMPERATURE), fmt::celsius(v)));
-        }
-        if let Some(v) = fmt::wear(l, b) {
-            rows.push((l.pick(texts::specs::HEALTH), v));
-        }
-        if let Some(v) = b.cycles {
-            rows.push((l.pick(texts::specs::CHARGE_CYCLES), texts::specs::cycles(l, v)));
-        }
-        if let Some(v) = b.voltage {
-            rows.push((l.pick(texts::specs::VOLTAGE), fmt::volts(v)));
-        }
-        y = widgets::info_card(&mut c, t, f, y + gap, &rows);
-    }
-
-    if let Some(storage) = &i.storage {
-        let total = fmt::capacity(storage.total);
-        let storage = match storage.free.map(fmt::gb) {
-            Some(free) => texts::specs::free_of(l, free, total),
-            None => texts::specs::total_unmounted(l, total),
-        };
-        y = widgets::info_card(&mut c, t, f, y + gap, &[(l.pick(texts::specs::INTERNAL_STORAGE), storage)]);
-    }
+    let y = widgets::info_card(&mut c, t, f, top, &rows);
     let links = widgets::list(&mut c, t, f, y + gap, &[
         Row::new(l.pick(texts::page::LICENSE)).trail(Trail::Value("AGPL-3.0")),
         Row::new(l.pick(texts::page::FONTS)).trail(Trail::Value("MiSans")),
@@ -758,11 +1997,29 @@ fn code(cx: &Ctx, mut c: Canvas, user: u32, keys: Keys, checking: bool) -> Frame
         Some(TurnedDown::Later) => (l.pick(texts::decrypt::TRY_LATER).to_string(), t.pal.danger),
         Some(TurnedDown::Wait { left, .. }) => (texts::decrypt::retry_in(l, left), t.pal.danger),
     };
+    // The words and the card stand as one block, centred in the room the
+    // keys leave above them.
+    let keys_top = match keys {
+        Keys::Letters => m.h as f32 - widgets::keyboard_height(t),
+        Keys::Digits => typing_top(t, widgets::keypad_height(t)),
+        Keys::Pattern => m.h as f32,
+    };
     let room = m.w as f32 - m.title_x * 2.0;
-    let more = widgets::centred(&mut c, &f.heading, &title, x, m.dp(130.0), m.dp(24.0), m.dp(TITLE_PITCH), t.pal.text, room);
-    widgets::centred(&mut c, &f.body, &note, x, m.dp(166.0) + more, m.sub_px, m.sub_pitch, ink, room);
+    let top = match keys {
+        Keys::Pattern => m.dp(130.0) - m.dp(12.0),
+        _ => ((keys_top - m.dp(CODE_BLOCK_DP)) / 2.0).max(m.dp(CODE_BLOCK_TOP_DP)),
+    };
+    let title_cy = top + m.dp(12.0);
+    let more = widgets::centred(&mut c, &f.heading, &title, x, title_cy, m.dp(24.0), m.dp(TITLE_PITCH), t.pal.text, room);
+    let note_cy = title_cy + m.dp(36.0) + more;
+    let more = more + widgets::centred(&mut c, &f.body, &note, x, note_cy, m.sub_px, m.sub_pitch, ink, room);
+    let field_top = match keys {
+        Keys::Pattern => m.h as f32 - m.dp(26.0),
+        _ => note_cy + m.dp(64.0) + more,
+    };
     let mut pattern = None;
-    let bottom = match keys {
+    let mut field = None;
+    match keys {
         Keys::Letters => {
             let top = m.h as f32 - widgets::keyboard_height(t);
             let caps = widgets::keyboard(&mut c, t, f, l, top, s.layer, &s.keys_held(), l.pick(texts::page::DECRYPT));
@@ -772,10 +2029,11 @@ fn code(cx: &Ctx, mut c: Canvas, user: u32, keys: Keys, checking: bool) -> Frame
             if held_off {
                 widgets::resting(&mut c, t, Rect::new(0.0, top, m.w as f32, widgets::keyboard_height(t)));
             }
-            top
         }
         Keys::Pattern => {
-            let span = m.dp(300.0);
+            // The grid keeps clear of the screen's sides, where a thumb
+            // reaching the outer dots would have nothing to spare.
+            let span = (m.w as f32 - m.dp(128.0)).max(m.dp(180.0)).min(m.dp(300.0));
             let cy = m.dp(300.0) + span / 2.0;
             widgets::pattern_lock(&mut c, t, x, cy, span, &s.pattern, s.turned_down.is_some());
             if takes {
@@ -788,10 +2046,9 @@ fn code(cx: &Ctx, mut c: Canvas, user: u32, keys: Keys, checking: bool) -> Frame
                 let reach = widgets::pattern_reach(t, span);
                 widgets::resting(&mut c, t, Rect::new(x - reach, cy - reach, reach * 2.0, reach * 2.0));
             }
-            m.h as f32 - m.dp(26.0)
         }
         Keys::Digits => {
-            let top = m.h as f32 - widgets::keypad_height(t);
+            let top = typing_top(t, widgets::keypad_height(t));
             let caps = widgets::keypad(&mut c, t, f, l, top, &s.keys_held());
             if takes {
                 out.extend(caps.into_iter().map(|(rect, cap)| Hit { rect, action: Action::Type(cap) }));
@@ -799,18 +2056,54 @@ fn code(cx: &Ctx, mut c: Canvas, user: u32, keys: Keys, checking: bool) -> Frame
             if held_off {
                 widgets::resting(&mut c, t, Rect::new(0.0, top, m.w as f32, widgets::keypad_height(t)));
             }
-            top
         }
-    };
-    // The dots sit just above whatever types into them; a pattern is its
-    // own showing of what has been drawn.
-    if keys != Keys::Pattern {
-        widgets::code_dots(&mut c, t, x, bottom - m.dp(92.0), s.code.chars().count());
     }
-    let skip_cy = bottom - m.dp(34.0);
+    // The code stands in a card of its own above the keys.
+    if keys != Keys::Pattern {
+        let r = code_field(&mut c, t, f, field_top, s.code.chars().count(), l.pick(texts::local::ENTER_CODE));
+        field = Some(r);
+    }
+    // The way off the page keeps to the screen's foot, but for the
+    // keyboard shown, which leaves no room below and whose field the words
+    // then stand under.
+    let skip_cy = match field {
+        Some(r) if keys == Keys::Letters => r.y + r.h + m.dp(40.0),
+        _ => m.h as f32 - m.dp(NOT_NOW_FOOT_DP),
+    };
     c.text_center(&f.heading, l.pick(texts::decrypt::NOT_NOW), x, skip_cy, m.row_title_px, t.pal.accent);
     out.push(Hit { rect: Rect::new(x - m.dp(80.0), skip_cy - m.dp(24.0), m.dp(160.0), m.dp(48.0)), action: Action::Skip });
     Frame { header: false, pattern, ..Frame::new(t, c, out, l.pick(texts::page::DECRYPT), 0.0) }
+}
+
+/// The band at the screen's foot kept for the way off the page, how far
+/// above it the keypad stands, and where the card the code is typed into
+/// rests.
+const NOT_NOW_FOOT_DP: f32 = 48.0;
+const TYPING_FOOT_DP: f32 = 80.0;
+const CODE_FIELD_DP: f32 = 52.0;
+const CODE_FIELD_SIDE_DP: f32 = 50.0;
+const CODE_BLOCK_DP: f32 = 164.0;
+const CODE_BLOCK_TOP_DP: f32 = 88.0;
+
+/// Where the keypad stands, `height` tall: its foot held above the
+/// screen's edge, never crowding the page's title.
+fn typing_top(t: &Theme, height: f32) -> f32 {
+    (t.m.h as f32 - t.m.dp(TYPING_FOOT_DP) - height).max(t.m.dp(190.0))
+}
+
+/// The card the code is typed into: its dots centred, or what to type
+/// while it holds none.
+fn code_field(c: &mut Canvas, t: &Theme, f: &Fonts, top: f32, typed: usize, placeholder: &str) -> Rect {
+    let m = &t.m;
+    let side = m.dp(CODE_FIELD_SIDE_DP);
+    let r = Rect::new(side, top, m.w as f32 - side * 2.0, m.dp(CODE_FIELD_DP));
+    c.fill_round_rect(r.x, r.y, r.w, r.h, m.dp(16.0), t.pal.card);
+    let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    match typed {
+        0 => c.text_center(&f.body, placeholder, cx, cy, m.sub_px, t.pal.placeholder),
+        n => widgets::code_dots(c, t, cx, cy, n),
+    }
+    r
 }
 
 /// Reboot target picker with a swipe-to-confirm control. With emergency
@@ -865,32 +2158,20 @@ pub fn reboot(cx: &Ctx) -> Frame {
 /// where a package can come from.
 pub fn install(cx: &Ctx) -> Frame {
     let (t, f, i, l) = (cx.t, cx.f, cx.info, cx.state.lang);
+    let m = &t.m;
     let mut c = long_page(cx);
-    let top = t.m.content_top;
-    let mut facts = Vec::new();
-    if let Some(v) = &i.os_version {
-        facts.push((l.pick(texts::install::CURRENT_SYSTEM), v.clone()));
-    }
-    if let Some(p) = &i.security_patch {
-        facts.push((l.pick(texts::install::SECURITY_PATCH), fmt::patch(l, p)));
-    }
-    if let Some(s) = i.slot {
-        facts.push((l.pick(texts::slot::CURRENT), texts::install::slot_detail(l, s.letter(), s.other().letter())));
-    }
-    let ways = l.pick(texts::install::WAYS);
-    let y = if facts.is_empty() {
-        widgets::section_first(&mut c, t, f, top, ways)
-    } else {
-        let y = widgets::section_first(&mut c, t, f, top, l.pick(texts::common::THIS_PHONE));
-        let y = widgets::info_card(&mut c, t, f, y, &facts);
-        widgets::section(&mut c, t, f, y, ways)
-    };
-    let mut rows = Vec::new();
-    if let Some(note) = fmt::snapshot_note(l, &i.snapshot) {
-        rows.push(Row::new(fmt::snapshot(l, &i.snapshot)).icon(ORANGE, Icon::Layers).subtitle(note).trail(Trail::None));
-    }
-    // Internal storage opens with the data partition, which the decrypt
-    // page opens or tells why it does not.
+    let top = m.content_top;
+    let x = m.margin;
+    let w = m.w as f32 - x * 2.0;
+    let mut out = Vec::new();
+    let accent = t.pal.accent;
+    let bright = 0.2126 * accent.r as f32 + 0.7152 * accent.g as f32 + 0.0722 * accent.b as f32;
+    let on_accent = if bright > 150.0 { Rgba::rgb(7, 14, 11) } else { Rgba::rgb(255, 255, 255) };
+    let hair = m.dp(0.67);
+    let edge = mix(t.pal.card, t.pal.text, if t.dark { 0.10 } else { 0.08 });
+    let hairline = mix(t.pal.card, t.pal.text, if t.dark { 0.12 } else { 0.10 });
+    let r_card = m.dp(16.0);
+
     let data = &cx.state.data;
     let (storage, from_storage) = if data.storage_open() {
         (texts::install::CHOOSE_IN_STORAGE, Action::Open(Screen::Choose(Place::Storage)))
@@ -899,40 +2180,200 @@ pub fn install(cx: &Ctx) -> Frame {
     } else {
         (texts::decrypt::NEEDED, Action::Open(Screen::Decrypt))
     };
-    // The drive's page waits for one to be plugged in, and says why one
-    // that is cannot be read.
     let usb = match &cx.state.usb_drive {
         Some(UsbDrive::Shown) => texts::install::CHOOSE_ON_USB_DRIVE,
         Some(UsbDrive::Unreadable(_)) => texts::usb_drive::UNREADABLE,
         None => texts::usb_drive::WANTED,
     };
-    rows.push(Row::new(install_title(l, Source::File(Place::Storage))).icon(BLUE, Icon::Phone).subtitle(l.pick(storage)));
-    rows.push(Row::new(install_title(l, Source::File(Place::UsbDrive))).icon(PURPLE, Icon::UsbDrive).subtitle(l.pick(usb)));
     let sideload = l.pick(texts::install::SIDELOAD);
-    rows.push(Row::new(install_title(l, Source::Computer)).icon(GREEN, Icon::Usb).subtitle(sideload));
-    let methods = widgets::list(&mut c, t, f, y, &rows);
-    let from_usb = Action::Open(Screen::Choose(Place::UsbDrive));
-    let mut out = hits(&methods.rows[methods.rows.len() - 3..], &[from_storage, from_usb, Action::Sideload]);
-    // A phone that can hold a second system installs one from here too.
+
+    // ===== system + target-slot summary =====
+    let sy = top;
+    let sh = m.dp(110.0);
+    c.fill_round_rect(x, sy, w, sh, r_card, t.pal.card);
+    c.stroke_round_rect(x, sy, w, sh, r_card, hair, edge);
+    let lx = x + m.dp(13.33);
+    c.text_vc(&f.body, l.pick(texts::install::CURRENT_SYSTEM), lx, sy + m.dp(13.0), m.dp(8.67), t.pal.subtitle, None);
+    let os_text = i.os_version.clone().unwrap_or_else(|| "—".to_string());
+    c.text_vc(&f.strong, &os_text, lx, sy + m.dp(30.67), m.dp(14.67), t.pal.text, Some(w - m.dp(94.0)));
+    let mut subline = String::new();
+    if let Some(android) = &i.android {
+        subline.push_str(&format!("Android {android}"));
+    }
+    if let Some(p) = &i.security_patch {
+        if !subline.is_empty() {
+            subline.push_str(" · ");
+        }
+        subline.push_str(&format!("{} {:04}-{:02}-{:02}", l.pick(texts::install::SECURITY_PATCH), p.year, p.month, p.day));
+    }
+    c.text_vc(&f.body, &subline, lx, sy + m.dp(46.67), m.dp(8.33), t.pal.subtitle, Some(w - m.dp(94.0)));
+    c.fill_rect(lx, sy + m.dp(58.0), w - m.dp(26.67), hair, hairline);
+    if let Some(slot) = i.slot {
+        let detail = texts::install::slot_detail(l, slot.letter(), slot.other().letter());
+        c.text_vc(&f.body, &detail, lx, sy + m.dp(74.0), m.dp(8.67), accent, Some(w - m.dp(40.0)));
+        let bs = m.dp(29.33);
+        let box_gap = m.dp(13.33);
+        let right = x + w - m.dp(13.33);
+        let bx = right - bs * 2.0 - box_gap;
+        let by = sy + m.dp(14.0);
+        let label_y = sy + m.dp(7.33);
+        c.text_center_in(&f.body, l.pick(texts::slot::CURRENT), bx + bs / 2.0, label_y, m.dp(7.33), t.pal.subtitle, bs + m.dp(14.0));
+        c.text_center_in(&f.body, l.pick(texts::install::TARGET_SLOT), bx + bs + box_gap + bs / 2.0, label_y, m.dp(7.33), t.pal.subtitle, bs + m.dp(14.0));
+        c.fill_round_rect(bx, by, bs, bs, m.dp(10.0), accent);
+        c.text_center(&f.strong, &slot.letter().to_string(), bx + bs / 2.0, by + bs / 2.0, m.dp(14.67), on_accent);
+        let ax = bx + bs + box_gap;
+        c.fill_round_rect(ax, by, bs, bs, m.dp(10.0), mix(t.pal.card, accent, 0.12));
+        c.stroke_round_rect(ax, by, bs, bs, m.dp(10.0), m.dp(1.0), accent);
+        c.text_center(&f.strong, &slot.other().letter().to_string(), ax + bs / 2.0, by + bs / 2.0, m.dp(14.67), accent);
+        let mid_y = by + bs / 2.0;
+        let a0 = bx + bs + m.dp(2.67);
+        let a1 = ax - m.dp(2.0);
+        c.line(a0, mid_y, a1, mid_y, m.dp(1.33), t.pal.subtitle);
+        c.fill_convex(&[(a1 - m.dp(3.33), mid_y - m.dp(2.67)), (a1, mid_y), (a1 - m.dp(3.33), mid_y + m.dp(2.67))], t.pal.subtitle);
+    }
+    let mut y = sy + sh;
+
+    // ===== ways to install =====
+    let ways_y = y + m.dp(12.0);
+    c.text_vc(&f.heading, l.pick(texts::install::WAYS), x, ways_y, m.dp(9.33), mix(t.pal.text, t.pal.subtitle, 0.2), None);
+    y = ways_y + m.dp(12.67);
+
+    let primary_h = m.dp(72.0);
+    c.fill_round_rect(x, y, w, primary_h, m.dp(13.33), mix(t.pal.card, accent, 0.10));
+    c.stroke_round_rect(x, y, w, primary_h, m.dp(13.33), hair, mix(edge, accent, 0.32));
+    let icx = x + m.dp(30.0);
+    let icy = y + primary_h / 2.0;
+    c.fill_circle(icx, icy, m.dp(16.67), accent);
+    icons::glyph(&mut c, Icon::Phone, icx, icy, m.dp(18.67), on_accent);
+    let ptx = icx + m.dp(27.33);
+    c.text_vc(&f.strong, install_title(l, Source::File(Place::Storage)), ptx, y + m.dp(26.0), m.dp(12.0), t.pal.text, None);
+    c.text_vc(&f.body, l.pick(storage), ptx, y + m.dp(44.0), m.dp(8.67), t.pal.subtitle, Some(w - m.dp(62.0)));
+    widgets::chevron(&mut c, t, x + w - m.dp(22.0), icy, accent);
+    out.push(Hit { rect: Rect::new(x, y, w, primary_h), action: from_storage });
+    y += primary_h + m.dp(6.67);
+
+    let mgap = m.dp(6.67);
+    let mw = (w - mgap) / 2.0;
+    let mh = m.dp(68.0);
+    // internal storage is drawn above; here the other two ways
+    let bx1 = x;
+    let bx2 = x + mw + mgap;
+    c.fill_round_rect(bx1, y, mw, mh, m.dp(13.33), t.pal.card);
+    c.stroke_round_rect(bx1, y, mw, mh, m.dp(13.33), hair, edge);
+    c.fill_circle(bx1 + m.dp(21.33), y + m.dp(22.67), m.dp(14.0), mix(t.pal.card, PURPLE, if t.dark { 0.22 } else { 0.13 }));
+    icons::glyph(&mut c, Icon::UsbDrive, bx1 + m.dp(21.33), y + m.dp(22.67), m.dp(15.33), PURPLE);
+    widgets::chevron(&mut c, t, bx1 + mw - m.dp(14.67), y + m.dp(20.0), t.pal.chevron);
+    c.text_vc(&f.strong, install_title(l, Source::File(Place::UsbDrive)), bx1 + m.dp(10.67), y + m.dp(46.67), m.dp(11.33), t.pal.text, Some(mw - m.dp(21.33)));
+    c.text_vc(&f.body, l.pick(usb), bx1 + m.dp(10.67), y + m.dp(60.0), m.dp(8.33), t.pal.subtitle, Some(mw - m.dp(21.33)));
+
+    c.fill_round_rect(bx2, y, mw, mh, m.dp(13.33), t.pal.card);
+    c.stroke_round_rect(bx2, y, mw, mh, m.dp(13.33), hair, edge);
+    c.fill_circle(bx2 + m.dp(21.33), y + m.dp(22.67), m.dp(14.0), mix(t.pal.card, GREEN, if t.dark { 0.22 } else { 0.13 }));
+    icons::glyph(&mut c, Icon::Usb, bx2 + m.dp(21.33), y + m.dp(22.67), m.dp(15.33), GREEN);
+    widgets::chevron(&mut c, t, bx2 + mw - m.dp(14.67), y + m.dp(20.0), t.pal.chevron);
+    c.text_vc(&f.strong, install_title(l, Source::Computer), bx2 + m.dp(10.67), y + m.dp(46.67), m.dp(11.33), t.pal.text, Some(mw - m.dp(21.33)));
+    c.text_vc(&f.body, sideload, bx2 + m.dp(10.67), y + m.dp(60.0), m.dp(8.33), t.pal.subtitle, Some(mw - m.dp(21.33)));
+
+    out.push(Hit { rect: Rect::new(bx1, y, mw, mh), action: Action::Open(Screen::Choose(Place::UsbDrive)) });
+    out.push(Hit { rect: Rect::new(bx2, y, mw, mh), action: Action::Sideload });
+    y += mh + m.dp(9.33);
+
+    if let Some(note) = fmt::snapshot_note(l, &i.snapshot) {
+        let row = Row::new(fmt::snapshot(l, &i.snapshot)).icon(ORANGE, Icon::Layers).subtitle(note).trail(Trail::None);
+        let snap = widgets::list(&mut c, t, f, y, &[row]);
+        y = snap.bottom + m.card_gap;
+    }
+
+    // what may be installed: a card whose wrapped body is the page's own wording
     let what = l.pick(match cx.state.dual_boot {
         true => texts::install::WHAT_WITH_SECOND_SYSTEM,
         false => texts::install::WHAT,
     });
-    let y = widgets::footnote(&mut c, t, f, methods.bottom, what);
-    let y = widgets::section(&mut c, t, f, y, l.pick(texts::common::OPTIONS));
-    let check = Row::new(l.pick(texts::install::VERIFY_SIGNATURES)).trail(Trail::Switch(cx.state.check_signature));
-    let signature = widgets::list(&mut c, t, f, y, &[check]);
-    out.extend(hits(&signature.rows, &[Action::Toggle(Switch::Signature)]));
-    let mut y = widgets::footnote(&mut c, t, f, signature.bottom, l.pick(texts::install::VERIFY_SIGNATURES_NOTE));
+    let body_px = m.dp(8.0);
+    let text_x = x + m.dp(13.33);
+    let max_w = w - m.dp(26.67);
+    let lines = widgets::wrap(&c, &f.body, what, body_px, max_w);
+    let fmt_h = m.dp(37.0) + lines.len() as f32 * m.dp(13.0);
+    let fmt_bg = if t.dark { mix(t.pal.card, Rgba::rgb(0, 0, 0), 0.25) } else { t.pal.card };
+    c.fill_round_rect(x, y, w, fmt_h, m.dp(13.33), fmt_bg);
+    c.stroke_round_rect(x, y, w, fmt_h, m.dp(13.33), hair, edge);
+    c.text_vc(&f.heading, l.pick(texts::install::FORMATS), text_x, y + m.dp(15.33), m.dp(9.33), mix(t.pal.text, t.pal.subtitle, 0.2), None);
+    let chip_px = m.dp(6.67);
+    let chip_h = m.dp(14.0);
+    let mut chip_x = x + w - m.dp(13.33);
+    for label in ["SPARSE", "IMG", "ZIP"] {
+        let cw = c.text_width(&f.body, label, chip_px) + m.dp(10.0);
+        chip_x -= cw;
+        c.stroke_round_rect(chip_x, y + m.dp(12.0), cw, chip_h, chip_h / 2.0, hair, accent.with_alpha(170));
+        c.text_center(&f.body, label, chip_x + cw / 2.0, y + m.dp(12.0) + chip_h / 2.0, chip_px, accent);
+        chip_x -= m.dp(3.33);
+    }
+    let mut line_y = y + m.dp(34.0);
+    for line in &lines {
+        c.text_top(&f.body, line, text_x, line_y, body_px, if t.dark { t.pal.text } else { t.pal.info }, None);
+        line_y += m.dp(13.0);
+    }
+    y += fmt_h + m.dp(16.0);
+
+    // ===== options =====
+    let opt_label = y + m.dp(12.0);
+    c.text_vc(&f.heading, l.pick(texts::common::OPTIONS), x, opt_label, m.dp(9.33), mix(t.pal.text, t.pal.subtitle, 0.2), None);
+    y = opt_label + m.dp(12.67);
+    let oy = y;
+    let oh = m.dp(108.0);
+    c.fill_round_rect(x, oy, w, oh, r_card, t.pal.card);
+    c.stroke_round_rect(x, oy, w, oh, r_card, hair, edge);
+    let sw = m.dp(34.67);
+    let sx = x + w - m.dp(13.33) - sw;
+    install_switch(&mut c, t, sx, oy + m.dp(20.0), cx.state.check_signature);
+    install_switch(&mut c, t, sx, oy + m.dp(74.0), cx.state.merge_after);
+    c.fill_rect(x + m.dp(13.33), oy + m.dp(54.0), w - m.dp(26.67), hair, hairline);
+    c.text_vc(&f.heading, l.pick(texts::install::VERIFY_SIGNATURES), x + m.dp(13.33), oy + m.dp(16.0), m.dp(10.67), t.pal.text, None);
+    c.text_vc(&f.body, l.pick(texts::install::VERIFY_SIGNATURES_NOTE), x + m.dp(13.33), oy + m.dp(30.0), m.dp(8.0), t.pal.subtitle, Some(w - m.dp(62.0)));
+    c.text_vc(&f.heading, l.pick(texts::local::MERGE_AFTER), x + m.dp(13.33), oy + m.dp(70.0), m.dp(10.67), t.pal.text, None);
+    c.text_vc(&f.body, l.pick(texts::local::MERGE_NOTE), x + m.dp(13.33), oy + m.dp(84.0), m.dp(8.0), t.pal.subtitle, Some(w - m.dp(62.0)));
+    out.push(Hit { rect: Rect::new(x, oy, w, m.dp(54.0)), action: Action::Toggle(Switch::Signature) });
+    out.push(Hit { rect: Rect::new(x, oy + m.dp(54.0), w, m.dp(54.0)), action: Action::Toggle(Switch::MergeAfter) });
+    y = oy + oh;
+
     if cx.state.recovery_partitions {
         let row = Row::new(l.pick(texts::install::FLASH_SKYWARD_AGAIN)).trail(Trail::Switch(cx.state.keep_recovery));
-        let options = widgets::list(&mut c, t, f, y + t.m.card_gap, &[row]);
-        out.extend(hits(&options.rows, &[Action::Toggle(Switch::KeepRecovery)]));
-        y = widgets::footnote(&mut c, t, f, options.bottom, l.pick(texts::install::FLASH_SKYWARD_AGAIN_NOTE));
+        let opts = widgets::list(&mut c, t, f, y + t.m.card_gap, &[row]);
+        out.extend(hits(&opts.rows, &[Action::Toggle(Switch::KeepRecovery)]));
+        y = widgets::footnote(&mut c, t, f, opts.bottom, l.pick(texts::install::FLASH_SKYWARD_AGAIN_NOTE));
     }
-    Frame::new(t, fit(c, t, y), out, l.pick(texts::page::INSTALL), top)
+
+    // ===== a backup reminder; tapping it goes to the Backup page =====
+    let ry = y + m.dp(10.67);
+    let rh = m.dp(48.0);
+    c.fill_round_rect(x, ry, w, rh, m.dp(12.0), t.pal.card);
+    c.stroke_round_rect(x, ry, w, rh, m.dp(12.0), hair, edge);
+    let rcx = x + m.dp(23.33);
+    let rcy = ry + rh / 2.0;
+    c.fill_circle(rcx, rcy, m.dp(11.33), mix(t.pal.card, accent, 0.18));
+    c.text_center(&f.strong, "i", rcx, rcy, m.dp(13.33), accent);
+    let rtx = x + m.dp(42.0);
+    c.text_vc(&f.heading, l.pick(texts::install::BACKUP_HINT), rtx, ry + m.dp(18.0), m.dp(10.0), t.pal.text, Some(w - m.dp(60.0)));
+    c.text_vc(&f.body, l.pick(texts::install::BACKUP_HINT_NOTE), rtx, ry + m.dp(34.67), m.dp(8.0), t.pal.subtitle, Some(w - m.dp(60.0)));
+    widgets::chevron(&mut c, t, x + w - m.dp(16.67), rcy, t.pal.chevron);
+    out.push(Hit { rect: Rect::new(x, ry, w, rh), action: Action::Open(Screen::Backup) });
+
+    let footer_y = ry + rh + m.dp(42.0);
+    c.text_center(&f.body, &format!("Skyward Recovery {VERSION}"), x + w / 2.0, footer_y, m.dp(8.0), t.pal.value);
+    let bottom = footer_y + m.dp(10.0);
+    Frame::new(t, fit(c, t, bottom), out, l.pick(texts::page::INSTALL), top)
 }
 
+/// The switch drawn inside the install options card (whole row is the hit).
+fn install_switch(c: &mut Canvas, t: &Theme, x: f32, cy: f32, on: bool) {
+    let w = t.m.dp(34.67);
+    let h = t.m.dp(18.67);
+    let r = h / 2.0;
+    c.fill_round_rect(x, cy - r, w, h, r, if on { t.pal.accent } else { mix(t.pal.card, t.pal.text, 0.10) });
+    let kr = (h - t.m.dp(4.0)) / 2.0;
+    let kx = if on { x + w - r } else { x + r };
+    c.fill_circle(kx, cy, kr, Rgba::rgb(255, 255, 255));
+}
 /// How installing from `source` is named: on the install page, and as the
 /// title of the page that installs.
 fn install_title(l: Lang, source: Source) -> &'static str {
@@ -1075,6 +2516,57 @@ fn pick_title(l: Lang, pick: Pick, current: Option<Slot>) -> String {
 
 /// Installing a package step by step: receiving what the computer sends
 /// with `adb sideload`, or reading the file chosen, then installing it.
+/// The four steps an install goes through, and where the install stands:
+/// 0 waiting, 1 under way, 2 done.
+fn install_steps(l: Lang, s: &State) -> [(&'static str, u8); 4] {
+    let labels = [
+        l.pick(texts::installing::STEP_CHECK),
+        l.pick(texts::installing::STEP_WRITE),
+        l.pick(texts::installing::STEP_VERIFY),
+        l.pick(texts::installing::STEP_DONE),
+    ];
+    let now: usize = match &s.install {
+        Install::Checking { .. } => 0,
+        Install::Updating { stage, .. } => match stage {
+            None => 0,
+            Some(Stage::Writing { .. }) => 1,
+            Some(Stage::Verifying { .. }) => 2,
+            Some(Stage::Finishing) => 3,
+            _ => 1,
+        },
+        Install::Flashing { stage, .. } => match stage {
+            None => 0,
+            Some(Stage::Flashing { done, total }) => {
+                if done * 2 < *total {
+                    1
+                } else {
+                    2
+                }
+            }
+            _ => 1,
+        },
+        Install::Systeming { stage, .. } => match stage {
+            None => 0,
+            Some(Stage::Verifying { .. }) => 2,
+            _ => 1,
+        },
+        Install::Scripting { stage, .. } => match stage {
+            None | Some(Stage::Signature { .. }) => 0,
+            _ => 1,
+        },
+        Install::Wiping => 1,
+        _ => 0,
+    };
+    std::array::from_fn(|i| {
+        let state = match i.cmp(&now) {
+            std::cmp::Ordering::Less => 2,
+            std::cmp::Ordering::Equal => 1,
+            std::cmp::Ordering::Greater => 0,
+        };
+        (labels[i], state)
+    })
+}
+
 pub fn installing(cx: &Ctx) -> Frame {
     let (t, s) = (cx.t, cx.state);
     // Three screens hold every step but one: an image that tells nothing of
@@ -1084,7 +2576,8 @@ pub fn installing(cx: &Ctx) -> Frame {
     if fitted(t, bottom) > c.h {
         (c, out, rows, bottom) = installing_on(cx, sheet(cx, fitted(t, bottom), t.pal.bg));
     }
-    Frame { rows, ..Frame::new(t, fit(c, t, bottom), out, install_title(s.lang, s.source), t.m.content_top) }
+    let button = Some((widgets::Glyph::Terminal, Action::Open(Screen::Output)));
+    Frame { rows, button, ..Frame::new(t, fit(c, t, bottom), out, install_title(s.lang, s.source), t.m.content_top) }
 }
 
 /// The installing page drawn on `c`, which is given back with what the page
@@ -1095,6 +2588,7 @@ fn installing_on(cx: &Ctx, mut c: Canvas) -> (Canvas, Vec<Hit>, Option<Rows>, f3
     let (mut out, mut rows) = (Vec::new(), None);
     let top = t.m.content_top;
     let computer = s.source == Source::Computer;
+    let steps = install_steps(l, s);
     let bottom = match &s.install {
         Install::Idle | Install::Starting | Install::Ending if computer => {
             let to = if s.adb { texts::installing::TO_SIDELOAD } else { texts::installing::TO_SIDELOAD_ADB_OFF };
@@ -1143,7 +2637,7 @@ fn installing_on(cx: &Ctx, mut c: Canvas) -> (Canvas, Vec<Hit>, Option<Rows>, f3
         Install::Checking { stage: Some(Stage::Signature { done, total }), .. } => {
             let read = share(*done, *total);
             let detail = texts::installing::read(l, percent(read));
-            let y = widgets::progress_card(&mut c, t, f, top, l.pick(texts::installing::VERIFYING_SIGNATURE), &detail, Some(read));
+            let y = widgets::ring_card(&mut c, t, f, top, l.pick(texts::installing::VERIFYING_SIGNATURE), &detail, Some(read), &steps);
             let note = l.pick(match s.source {
                 Source::Computer => texts::installing::CANCEL_ENDS_SIDELOAD,
                 Source::Rescue => texts::installing::CANCEL_LEAVES_RESCUE,
@@ -1270,7 +2764,7 @@ fn installing_on(cx: &Ctx, mut c: Canvas) -> (Canvas, Vec<Hit>, Option<Rows>, f3
                 None => l.pick(texts::installing::UPDATE).into(),
             };
             let (detail, done) = update_stage(l, stage.as_ref());
-            let y = widgets::progress_card(&mut c, t, f, top, &title, &detail, done);
+            let y = widgets::ring_card(&mut c, t, f, top, &title, &detail, done, &steps);
             let until = until_installed(l, s.source);
             let note = match i.slot.map(|s| s.other().letter()) {
                 Some(slot) => texts::installing::until_and_slot(l, until, slot),
@@ -1295,7 +2789,7 @@ fn installing_on(cx: &Ctx, mut c: Canvas) -> (Canvas, Vec<Hit>, Option<Rows>, f3
                 }
                 _ => (l.pick(texts::installing::GETTING_READY).into(), None),
             };
-            let y = widgets::progress_card(&mut c, t, f, top, &texts::flash::flashing(l, partition), &detail, done);
+            let y = widgets::ring_card(&mut c, t, f, top, &texts::flash::flashing(l, partition), &detail, done, &steps);
             let keep = l.pick(match s.source {
                 Source::Computer | Source::Rescue => texts::flash::KEEP_CABLE,
                 Source::File(Place::Storage) | Source::Opened { drive: false } | Source::Asked { .. } => texts::flash::KEEP_POWER,
@@ -1328,7 +2822,7 @@ fn installing_on(cx: &Ctx, mut c: Canvas) -> (Canvas, Vec<Hit>, Option<Rows>, f3
         }
         Install::Systeming { name, stage } => {
             let (detail, done) = system_stage(l, stage.as_ref());
-            let y = widgets::progress_card(&mut c, t, f, top, &texts::installing::named(l, name), &detail, done);
+            let y = widgets::ring_card(&mut c, t, f, top, &texts::installing::named(l, name), &detail, done, &steps);
             widgets::footnote(&mut c, t, f, y, until_installed(l, s.source))
         }
         Install::ConfirmingScript => {
@@ -1345,12 +2839,12 @@ fn installing_on(cx: &Ctx, mut c: Canvas) -> (Canvas, Vec<Hit>, Option<Rows>, f3
         }
         Install::Scripting { stage, .. } => {
             let (detail, done) = script_stage(l, stage.as_ref(), &s.script_output);
-            let y = widgets::progress_card(&mut c, t, f, top, l.pick(texts::installing::SCRIPT), detail, done);
+            let y = widgets::ring_card(&mut c, t, f, top, l.pick(texts::installing::SCRIPT), detail, done, &steps);
             let y = widgets::footnote(&mut c, t, f, y, until_installed(l, s.source));
             script_output(&mut c, cx, y, &mut rows)
         }
         Install::Wiping => {
-            let y = widgets::progress_card(&mut c, t, f, top, l.pick(texts::wipe::WIPING), factory_reset(s), None);
+            let y = widgets::ring_card(&mut c, t, f, top, l.pick(texts::wipe::WIPING), factory_reset(s), None, &steps);
             widgets::footnote(&mut c, t, f, y, l.pick(texts::wipe::KEEP_POWER))
         }
         Install::Wiped(Ok(())) => {
@@ -1367,6 +2861,28 @@ fn installing_on(cx: &Ctx, mut c: Canvas) -> (Canvas, Vec<Hit>, Option<Rows>, f3
             widgets::footnote(&mut c, t, f, y, l.pick(texts::installing::MORE_COMMANDS))
         }
         Install::Finished { outcome, damage } => finished(&mut c, cx, top, outcome, damage.as_ref(), &mut out, &mut rows),
+    };
+    // A write in progress warns against losing power, and offers the way
+    // out that the top back arrow takes.
+    let bottom = match &s.install {
+        Install::Updating { .. }
+        | Install::Flashing { .. }
+        | Install::Systeming { .. }
+        | Install::Scripting { .. }
+        | Install::Wiping => {
+            let y = widgets::danger_card(
+                &mut c,
+                t,
+                f,
+                bottom + t.m.card_gap,
+                l.pick(texts::installing::POWER_TITLE),
+                &[l.pick(texts::installing::POWER_ONE), l.pick(texts::installing::POWER_TWO)],
+            );
+            let r = widgets::button(&mut c, t, f, y + t.m.dp(24.0), l.pick(texts::common::CANCEL));
+            out.push(Hit { rect: r, action: Action::Back });
+            r.y + r.h
+        }
+        _ => bottom,
     };
     // What the system asked for says why, where it said.
     let bottom = match (s.source, &s.asked.reason) {
@@ -1562,6 +3078,20 @@ fn wipe_row(w: Wipe, s: &State) -> (&'static str, String) {
     (l.pick(title), what)
 }
 
+/// The red warning card the erase page opens with, above its choices.
+fn wipe_warning(cx: &Ctx, c: &mut Canvas, top: f32) -> f32 {
+    let (t, f, l) = (cx.t, cx.f, cx.state.lang);
+    let m = &t.m;
+    let (x, w) = (m.margin, m.w as f32 - m.margin * 2.0);
+    let h = m.dp(100.0);
+    c.fill_round_rect(x, top, w, h, m.card_radius, t.pal.danger_soft);
+    let room = w - m.inner * 2.0;
+    c.text_top(&f.title, l.pick(texts::wipe::DANGER_TITLE), x + m.inner, top + m.dp(16.0), m.dp(16.0), t.pal.danger, Some(room));
+    c.text_top(&f.body, l.pick(texts::wipe::DANGER_ONE), x + m.inner, top + m.dp(46.0), m.sub_px, t.pal.subtitle, Some(room));
+    c.text_top(&f.body, l.pick(texts::wipe::DANGER_TWO), x + m.inner, top + m.dp(66.0), m.sub_px, t.pal.subtitle, Some(room));
+    top + h
+}
+
 /// What to erase: a factory reset, which has a page of its own, or parts
 /// on their own, each with what it takes: the parts that hold what a user
 /// keeps, then the parts the system and the apps make again, the cache
@@ -1573,7 +3103,8 @@ pub fn wipe(cx: &Ctx) -> Frame {
     let mut c = long_page(cx);
     let mut out = Vec::new();
     let top = t.m.content_top;
-    let reset = widgets::list(&mut c, t, f, top, &[Row::new(l.pick(texts::wipe::RESET)).subtitle(l.pick(texts::wipe::RESET_SUB))]);
+    let y = wipe_warning(cx, &mut c, top) + t.m.card_gap;
+    let reset = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::wipe::RESET)).subtitle(l.pick(texts::wipe::RESET_SUB))]);
     out.extend(hits(&reset.rows, &[Action::Open(Screen::FactoryReset)]));
     let mut y = reset.bottom;
     let (backups, bytes) = s.storage_backups();
@@ -1855,7 +3386,9 @@ pub fn backup(cx: &Ctx) -> Frame {
         .collect();
     let parts = widgets::list(&mut c, t, f, y, &rows);
     out.extend(hits(&parts.rows, &[0, 1, 2, 3, 4].map(Action::BackupPart)));
-    let y = widgets::section(&mut c, t, f, parts.bottom, l.pick(texts::backup::SAVE_TO));
+    let count = s.backup.iter().filter(|&&on| on).count();
+    let y = widgets::footnote(&mut c, t, f, parts.bottom, &texts::backup::selected(l, count));
+    let y = widgets::section(&mut c, t, f, y, l.pick(texts::backup::SAVE_TO));
     let storage = match (s.data.storage_open(), i.storage.and_then(|storage| storage.free).map(fmt::gb)) {
         (true, Some(free)) => texts::backup::free(l, free),
         (true, None) => l.pick(texts::backup::FREE_UNKNOWN).to_string(),
@@ -1928,27 +3461,49 @@ pub fn backup_name(cx: &Ctx) -> Frame {
 /// after them, to be deleted.
 pub fn restore(cx: &Ctx) -> Frame {
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let m = &t.m;
     let mut c = long_page(cx);
     let mut out = Vec::new();
     let top = t.m.content_top;
-    let y = widgets::section_first(&mut c, t, f, top, l.pick(texts::restore::BACKUPS));
-    let bottom = if s.backups.is_empty() {
-        widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::restore::NONE)).trail(Trail::None)]).bottom
+    let mut y = widgets::section_first(&mut c, t, f, top, l.pick(texts::restore::BACKUPS));
+    if s.backups.is_empty() {
+        y = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::restore::NONE)).trail(Trail::None)]).bottom;
     } else {
-        let lines: Vec<(String, String)> = s
-            .backups
-            .iter()
-            .map(|b| match &b.held {
-                Ok(h) => fmt::backup_row(l, h, place_name(l, b.place), s.zone()),
-                Err(_) => (b.name.clone(), format!("{} · {}", l.pick(texts::common::UNREADABLE), place_name(l, b.place))),
-            })
-            .collect();
-        let rows: Vec<Row> = lines.iter().map(|(title, sub)| Row::new(title).subtitle(sub)).collect();
-        let list = widgets::list(&mut c, t, f, y, &rows);
-        out.extend(list.rows.iter().enumerate().map(|(k, &rect)| Hit { rect, action: Action::OpenBackup(k) }));
-        list.bottom
-    };
-    let bottom = widgets::footnote(&mut c, t, f, bottom, l.pick(texts::restore::NOTE));
+        let colors = [t.pal.accent, t.pal.info, Rgba::rgb(255, 138, 61)];
+        for (k, b) in s.backups.iter().enumerate() {
+            let (title, line1, line2) = match &b.held {
+                Ok(h) => {
+                    let (title, _) = fmt::backup_row(l, h, place_name(l, b.place), s.zone());
+                    let line1 = if h.name.is_some() {
+                        fmt::datetime(l, h.made, s.zone())
+                    } else {
+                        fmt::parts(l, &h.parts)
+                    };
+                    (title, line1, format!("{} \u{b7} {}", fmt::bytes(h.size), place_name(l, b.place)))
+                }
+                Err(_) => (
+                    b.name.clone(),
+                    l.pick(texts::common::UNREADABLE).to_string(),
+                    place_name(l, b.place).to_string(),
+                ),
+            };
+            let h = m.dp(96.0);
+            let x = m.margin;
+            let w = m.w as f32 - m.margin * 2.0;
+            c.fill_round_rect(x, y, w, h, m.card_radius, t.pal.card);
+            c.fill_round_rect(x + m.dp(14.0), y + m.dp(16.0), m.dp(4.0), h - m.dp(32.0), m.dp(2.0), colors[k % colors.len()]);
+            let tx = x + m.dp(34.0);
+            let room = Some(w - m.dp(90.0));
+            c.text_top(&f.title, &title, tx, y + m.dp(12.0), m.row_title_px, t.pal.text, room);
+            c.text_top(&f.body, &line1, tx, y + m.dp(38.0), m.sub_px, t.pal.subtitle, room);
+            c.text_top(&f.body, &line2, tx, y + m.dp(58.0), m.sub_px, t.pal.subtitle, room);
+            widgets::chevron(&mut c, t, x + w - m.chevron_inset, y + h / 2.0, t.pal.chevron);
+            out.push(Hit { rect: Rect::new(x, y, w, h), action: Action::OpenBackup(k) });
+            y += h + m.dp(12.0);
+        }
+        y -= m.dp(12.0);
+    }
+    let bottom = widgets::footnote(&mut c, t, f, y, l.pick(texts::restore::NOTE));
     Frame::new(t, fit(c, t, bottom), out, l.pick(texts::page::RESTORE), top)
 }
 
@@ -2313,6 +3868,8 @@ pub fn advanced(cx: &Ctx) -> Frame {
         Row::new(l.pick(texts::page::RELABEL)).icon(PURPLE, Icon::Shield),
         Row::new(l.pick(texts::page::FILESYSTEMS)).icon(RED, Icon::Mount),
         Row::new(l.pick(texts::page::LOGS)).icon(ORANGE, Icon::Log),
+        Row::new(l.pick(texts::local::OUTPUT_TITLE)).icon(SLATE, Icon::Terminal),
+        Row::new(l.pick(texts::root::TITLE)).icon(RED, Icon::Shield).trail(root_value(cx).map_or(Trail::Arrow, Trail::Value)),
         Row::new(l.pick(texts::page::UPDATE)).icon(GREEN, Icon::Layers).trail(Trail::Value(update_value(cx))),
     ]);
     let out = hits(&tools.rows, &[
@@ -2321,6 +3878,8 @@ pub fn advanced(cx: &Ctx) -> Frame {
         Action::Open(Screen::Relabel),
         Action::Open(Screen::Filesystems),
         Action::Open(Screen::Logs),
+        Action::Open(Screen::Output),
+        Action::Open(Screen::Root),
         Action::Open(Screen::Update),
     ]);
     Frame::new(t, c, out, l.pick(texts::page::ADVANCED), top)
@@ -3126,6 +4685,15 @@ pub fn wlan_network(cx: &Ctx) -> Frame {
 pub fn files(cx: &Ctx) -> Frame {
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
     let (root, none) = (l.pick(texts::files::ROOT), l.pick(texts::files::NONE));
+    // Internal storage and a USB drive start their path at their own capsule
+    // rather than at the root of the recovery's file tree.
+    let (top, skip) = if s.files.path.starts_with("/sdcard") {
+        (l.pick(texts::files::STORAGE_DEVICE), 1)
+    } else if s.files.path.starts_with("/mnt/usb") {
+        (l.pick(texts::place::USB_DRIVE), 2)
+    } else {
+        (root, 0)
+    };
     // With its entries ticked, the folder counts them in its title, its
     // round button ticks them all, and the bar held at the bottom copies,
     // moves or deletes those ticked, faint while none is.
@@ -3144,7 +4712,7 @@ pub fn files(cx: &Ctx) -> Frame {
         };
         let all = Some((widgets::Glyph::TickAll, Action::TickAll));
         let dock = Some(Dock { canvas, hits: hits(&rects, &acts) });
-        return Frame { dock, button: all, ..listing(cx, &s.files, root, None, none, Action::TickEntry, title) };
+        return Frame { dock, button: all, ..listing(cx, &s.files, top, None, none, Action::TickEntry, title, skip) };
     }
     // Entries picked to copy or move go to the folder shown, from the bar
     // held at the bottom, which counts them when they are several.
@@ -3163,7 +4731,21 @@ pub fn files(cx: &Ctx) -> Frame {
     // button, which opens a list under itself.
     let second = s.files.entries.is_ok().then_some((widgets::Glyph::More, Action::OpenFolderMenu));
     let menu = s.folder_menu.then(|| folder_menu(t, f, s));
-    Frame { dock, button, second, menu, ..listing(cx, &s.files, root, None, none, Action::OpenEntry, l.pick(texts::page::FILES).into()) }
+    let title = if s.files.path.starts_with("/sdcard") {
+        l.pick(texts::files::MY_PHONE)
+    } else if s.files.path.starts_with("/mnt/usb") {
+        l.pick(texts::place::USB_DRIVE)
+    } else {
+        l.pick(texts::page::FILES)
+    };
+    let mut frame = Frame { dock, button, second, menu, ..listing(cx, &s.files, top, None, none, Action::OpenEntry, title.into(), skip) };
+    // Our own quick tools: a new folder, the sort order, and finding a file.
+    frame.tools = vec![
+        (widgets::Glyph::FolderPlus, Action::NewFolder),
+        (widgets::Glyph::Sliders, Action::Open(Screen::FileSort)),
+        (widgets::Glyph::Search, Action::FilesSearch),
+    ];
+    frame
 }
 
 /// A place's folders and the files in them that can be installed, to
@@ -3181,7 +4763,33 @@ pub fn choose(cx: &Ctx, place: Place) -> Frame {
         _ => None,
     };
     let empty = l.pick(texts::choose::NONE);
-    listing(cx, s.folder(Screen::Choose(place)), place_name(l, place), absent, empty, Action::ChooseEntry, l.pick(texts::choose::TITLE).into())
+    listing(cx, s.folder(Screen::Choose(place)), place_name(l, place), absent, empty, Action::ChooseEntry, l.pick(texts::choose::TITLE).into(), 0)
+}
+
+/// A place's folders and the `.ko` modules in them, to choose one as
+/// KernelSU's module.
+pub fn choose_ko(cx: &Ctx, place: Place) -> Frame {
+    let (s, l) = (cx.state, cx.state.lang);
+    let unreadable;
+    let absent = match (place, &s.usb_drive) {
+        (Place::UsbDrive, None) => Some((l.pick(texts::choose::NO_USB_DRIVE), l.pick(texts::choose::CONNECT_USB_DRIVE))),
+        (Place::UsbDrive, Some(UsbDrive::Unreadable(why))) => {
+            unreadable = texts::choose::usb_drive_format(l, why);
+            Some((l.pick(texts::usb_drive::UNREADABLE), unreadable.as_str()))
+        }
+        _ => None,
+    };
+    let empty = l.pick(texts::choose::NONE);
+    listing(
+        cx,
+        s.folder(Screen::ChooseKo(place)),
+        place_name(l, place),
+        absent,
+        empty,
+        Action::ChooseKoEntry,
+        l.pick(texts::kernel_su::LOCAL_MODULE).into(),
+        0,
+    )
 }
 
 /// A folder laid out as the stock file manager lays one out: the path as
@@ -3189,6 +4797,7 @@ pub fn choose(cx: &Ctx, place: Place) -> Frame {
 /// entries in one list on the plain page, each row drawn as it scrolls into
 /// view and touched for `action`. In place of the list, `absent` says why
 /// nothing of the folder can be shown, and `empty` that it holds nothing.
+#[allow(clippy::too_many_arguments)]
 fn listing(
     cx: &Ctx,
     folder: &Folder,
@@ -3197,6 +4806,7 @@ fn listing(
     empty: &str,
     action: fn(usize) -> Action,
     title: Cow<'static, str>,
+    skip: usize,
 ) -> Frame {
     let (t, f) = (cx.t, cx.f);
     let bg = files::page(t);
@@ -3216,7 +4826,7 @@ fn listing(
         }
         (None, Ok(entries)) => Some(files::rows(t, f, entries, action)),
     };
-    let pinned = Some(files::strip(t, f, top, &folder.path));
+    let pinned = Some(files::strip(t, f, top, &folder.path, skip));
     Frame { bg, rows, pinned, ..Frame::new(t, c, Vec::new(), title, t.m.dp(files::STRIP_TOP_DP)) }
 }
 
@@ -3224,8 +4834,8 @@ fn listing(
 /// drawn as the row comes into view.
 pub fn row(screen: Screen, cx: &Ctx, i: usize, c: &mut Canvas) {
     match screen {
-        Screen::Files | Screen::Choose(_) => {
-            let folder = cx.state.folder(screen);
+        Screen::Files | Screen::Choose(_) | Screen::ChooseKo(_) | Screen::FileSearch => {
+            let folder = if screen == Screen::FileSearch { &cx.state.files } else { cx.state.folder(screen) };
             let entries = folder.entries.as_ref().expect("a folder listed draws its rows");
             let ticked = cx.state.ticked.as_ref().filter(|_| screen == Screen::Files).map(|ticked| ticked.contains(&entries[i].name));
             files::row(c, cx.t, cx.f, cx.state.lang, &entries[i], folder.listed, cx.state.zone(), ticked);
@@ -3270,6 +4880,13 @@ pub fn file_info(cx: &Ctx) -> Frame {
         rows.push(Row::new(l.pick(if image { texts::files::FLASH } else { texts::page::INSTALL })));
         acts.push(Action::InstallEntry);
     }
+    if e.kind == FileKind::File && Path::new(&e.name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
+        rows.push(Row::new(l.pick(texts::modules::INSTALL_ZIP)));
+        acts.push(Action::InstallAsModule);
+    }
+    // The list opens the text and code it knows by extension itself; a
+    // file it left here may still be text, so the editor is offered for
+    // every plain file and turns down what is not UTF-8.
     if e.kind == FileKind::File {
         rows.push(Row::new(l.pick(texts::files::EDIT)));
         acts.push(Action::EditEntry);
@@ -3333,6 +4950,20 @@ pub fn permissions(cx: &Ctx) -> Frame {
 /// A new name for the entry the file page shows, typed on the keyboard.
 pub fn rename(cx: &Ctx) -> Frame {
     name_page(cx, texts::files::RENAME, texts::files::RENAME_NOTE)
+}
+
+fn places(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = page(cx);
+    let top = t.m.content_top;
+    let mut rows = vec![Row::new(l.pick(texts::place::STORAGE)).trail(Trail::None)];
+    if s.usb_drive.is_some() {
+        rows.push(Row::new(l.pick(texts::place::USB_DRIVE)).trail(Trail::None));
+    }
+    rows.push(Row::new(l.pick(texts::files::ROOT)).trail(Trail::None));
+    let list = widgets::list(&mut c, t, f, top, &rows);
+    let acts: Vec<Action> = (0..rows.len()).map(Action::OpenPlace).collect();
+    Frame::new(t, c, hits(&list.rows, &acts), l.pick(texts::files::PLACES), top)
 }
 
 /// A page that types an entry's name: the field at its top, `note` under
@@ -3663,6 +5294,71 @@ pub fn time_zone(cx: &Ctx) -> Frame {
     Frame::new(t, fit(c, t, bottom), out, l.pick(texts::page::TIME_ZONE), top)
 }
 
+/// The file manager's search page: a field at the top, the folder's matching
+/// entries below it, and the keys at the foot.
+pub fn file_search(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let m = &t.m;
+    let mut c = page(cx);
+    let mut out = Vec::new();
+    let top = m.content_top;
+    let query = crate::line::Line::from(s.files_query.clone());
+    let field = widgets::search_field(
+        &mut c,
+        t,
+        f,
+        m.dp(48.0),
+        m.w as f32 - m.dp(96.0),
+        m.back_cy,
+        &query,
+        l.pick(texts::files::SEARCH),
+    );
+    out.push(Hit {
+        rect: field.field,
+        action: Action::FilesSearch,
+    });
+    if let Some(clear) = field.clear {
+        out.push(Hit {
+            rect: clear,
+            action: Action::ClearFilesSearch,
+        });
+    }
+    let rows_top = field.field.y + field.field.h + m.dp(12.0);
+    let rows = match &s.files.entries {
+        Ok(entries) if !entries.is_empty() => {
+            Some(files::rows_at(t, f, entries, Action::OpenEntry, rows_top))
+        }
+        _ => None,
+    };
+    let h = widgets::keyboard_height(t) as u32;
+    let mut keys = Canvas::new(m.w, h);
+    let caps = widgets::keyboard(
+        &mut keys,
+        t,
+        f,
+        s.lang,
+        0.0,
+        s.layer,
+        &s.keys_held(),
+        l.pick(texts::search::SEARCH),
+    );
+    let bottom = m.h as f32 - h as f32;
+    out.extend(caps.into_iter().map(|(mut rect, cap)| {
+        rect.y += bottom;
+        Hit {
+            rect,
+            action: Action::Type(cap),
+        }
+    }));
+    Frame {
+        header: false,
+        rows,
+        keyboard: Some(keys),
+        caret: Some(field.caret),
+        ..Frame::new(t, c, out, l.pick(texts::files::SEARCH), top)
+    }
+}
+
 /// The time zones of one part of the world, from the one furthest behind
 /// UTC now to the one furthest ahead, each with how far that is and the
 /// cities it is known by.
@@ -3896,6 +5592,20 @@ pub fn systems(cx: &Ctx) -> Frame {
     };
     out.extend(hits(&shown.rows, &[Action::PickSystem(Who::Installed), second_opens]));
     let mut y = shown.bottom + t.m.dp(12.0);
+    // Where no second system is installed yet, the page says how much room
+    // the data partition has for one, which is the first thing anyone
+    // deciding whether to install one wants to know.
+    if systems.other.is_none() {
+        match systems.free {
+            Some(free) => {
+                let said = texts::systems::free_room(l, fmt::bytes(free));
+                y = widgets::footnote(&mut c, t, f, y, &said);
+            }
+            // The room is in the data partition, which is only there to count
+            // once it is open; until then the page says what comes first.
+            None => y = widgets::footnote(&mut c, t, f, y, l.pick(texts::decrypt::NEEDED)),
+        }
+    }
     if let Some(why) = &s.system_notice {
         y = widgets::info_card(&mut c, t, f, y, &[(l.pick(texts::systems::SECOND_FAILED), why.clone())]);
     }
@@ -3922,7 +5632,14 @@ pub fn systems(cx: &Ctx) -> Frame {
     if let Some(other) = &systems.other {
         y = widgets::section(&mut c, t, f, y, second_role);
         let size = fmt::bytes(other.size);
-        let facts = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::systems::SPACE_USED)).trail(Trail::Text(&size))]);
+        // The room the data partition has left, beside the room the second
+        // system takes, so the page says how much more can be installed.
+        let free = systems.free.map(fmt::bytes);
+        let mut rows = vec![Row::new(l.pick(texts::systems::SPACE_USED)).trail(Trail::Text(&size))];
+        if let Some(free) = &free {
+            rows.push(Row::new(l.pick(texts::systems::SPACE_FREE)).trail(Trail::Text(free)));
+        }
+        let facts = widgets::list(&mut c, t, f, y, &rows);
         let mounted = matches!(s.data, Data::Open | Data::Locked { .. });
         let remove = Row::new(l.pick(texts::systems::REMOVE)).tint(t.pal.danger);
         let (remove, act) = match mounted {
@@ -3932,6 +5649,11 @@ pub fn systems(cx: &Ctx) -> Frame {
         let removing = widgets::list(&mut c, t, f, facts.bottom + t.m.card_gap, &[remove]);
         out.extend(hits(&removing.rows, &[act]));
         y = removing.bottom;
+        // What is wrong with the second system's places, where anything is:
+        // the page says so instead of leaving it for the next switch.
+        if let Some(said) = systems.health.said() {
+            y = widgets::footnote(&mut c, t, f, y, &said);
+        }
         if s.asking_delete && mounted {
             let ask = l.pick(match starts {
                 Who::Other => texts::systems::ASK_REMOVE_RUNNING,
@@ -4203,4 +5925,152 @@ mod tests {
         r.at = Some(at(0, 200, 400, false));
         assert_eq!((0..2).map(|k| part_state(Lang::Hant, &r, k)).collect::<Vec<_>>(), ["正在還原 50%", "已驗證"]);
     }
+}
+
+
+/// Draw one layer of a mountain silhouette: trapezoids under each line segment.
+fn wallpaper_ridge_layer(c: &mut Canvas, x0: f32, y0: f32, w: f32, h: f32, pts: &[(f32, f32)], base: f32, fill: Rgba, edge: Rgba, thick: f32) {
+    for p in pts.windows(2) {
+        let (ax, ay) = (x0 + p[0].0 * w, y0 + p[0].1 * h);
+        let (bx, by) = (x0 + p[1].0 * w, y0 + p[1].1 * h);
+        c.fill_convex(&[(ax, ay), (bx, by), (bx, base), (ax, base)], fill);
+        c.line(ax, ay, bx, by, thick, edge);
+    }
+    if base < y0 + h {
+        c.fill_rect(x0, base, w, y0 + h - base, fill);
+    }
+}
+
+/// The wallpaper behind the home page. Drawn before the home cards; the cards
+/// stay opaque, so the pattern is visible around them and in the top margin.
+fn paint_wallpaper(c: &mut Canvas, t: &Theme, which: u8) {
+    if which == 0 {
+        return;
+    }
+    let w = t.m.w as f32;
+    let h = t.m.h as f32;
+    let accent = t.pal.accent;
+    let thick = t.m.dp(1.0);
+    match which {
+        1 => {
+            c.fill_rect(0.0, 0.0, w, h, Rgba::rgb(0x0b, 0x14, 0x20));
+            for i in 0..28u32 {
+                let sx = w * (((i * 37) % 97) as f32 + 0.5) / 97.0;
+                let sy = t.m.dp(4.0) + t.m.dp(62.0) * (((i * 53) % 89) as f32 / 89.0);
+                c.fill_circle(sx, sy, t.m.dp(0.5) + t.m.dp(0.4) * (i % 2) as f32, mix(Rgba::rgb(0x0b, 0x14, 0x20), Rgba::rgb(255, 255, 255), 0.32));
+            }
+            c.fill_circle(w * 0.80, h * 0.047, t.m.dp(22.0), mix(accent, Rgba::rgb(255, 255, 255), 0.08));
+            let far = Rgba::rgb(0x39, 0x50, 0x66);
+            let mid = Rgba::rgb(0x22, 0x32, 0x47);
+            let near = Rgba::rgb(0x0a, 0x10, 0x17);
+            wallpaper_ridge_layer(c, 0.0, 0.0, w, h, &[(0.0, 0.64), (0.10, 0.50), (0.20, 0.60), (0.33, 0.39), (0.43, 0.57), (0.55, 0.48), (0.68, 0.65), (0.79, 0.55), (0.90, 0.64), (1.0, 0.57)], h * 0.64, far, mix(far, accent, 0.42), thick);
+            wallpaper_ridge_layer(c, 0.0, 0.0, w, h, &[(0.0, 0.77), (0.15, 0.63), (0.27, 0.73), (0.39, 0.55), (0.51, 0.74), (0.63, 0.62), (0.78, 0.79), (0.92, 0.68), (1.0, 0.74)], h * 0.77, mid, mix(mid, accent, 0.32), thick);
+            wallpaper_ridge_layer(c, 0.0, 0.0, w, h, &[(0.0, 0.88), (0.14, 0.77), (0.28, 0.88), (0.42, 0.76), (0.58, 0.92), (0.72, 0.80), (0.87, 0.92), (1.0, 0.82)], h * 0.88, near, mix(near, accent, 0.43), thick);
+        }
+        2 => {
+            c.fill_rect(0.0, 0.0, w, h, Rgba::rgb(0x0b, 0x0d, 0x14));
+            let cx = w * 0.70;
+            let cy = h * 0.045;
+            for (i, k) in [0.17f32, 0.29, 0.42, 0.56, 0.71].iter().enumerate() {
+                let r = w * *k;
+                c.stroke_circle(cx, cy, r, t.m.dp(1.0), mix(Rgba::rgb(0x2b, 0x30, 0x40), accent, i as f32 * 0.12));
+            }
+            c.fill_circle(cx - w * 0.42, cy + w * 0.42, t.m.dp(4.0), accent);
+            c.fill_circle(cx + w * 0.56, cy + w * 0.56, t.m.dp(4.0), Rgba::rgb(0x6e, 0xa8, 0xff));
+            c.fill_circle(cx, cy, t.m.dp(7.0), mix(accent, Rgba::rgb(255, 255, 255), 0.12));
+        }
+        3 => {
+            let bg = Rgba::rgb(0x0b, 0x0b, 0x0d);
+            c.fill_rect(0.0, 0.0, w, h, bg);
+            let step = t.m.dp(20.0);
+            let mut j = 0i32;
+            let mut y = step * 0.5;
+            while y < h {
+                let mut i = 0i32;
+                let mut x = step * 0.5;
+                while x < w {
+                    let t01 = 0.25 + 0.55 * (i as f32 / (w / step)) * (j as f32 / (h / step));
+                    let r = t.m.dp(0.8) + t.m.dp(0.6) * t01;
+                    let col = if (i * 17 + j * 31) % 43 == 0 { accent } else { mix(bg, Rgba::rgb(0xd1, 0xd7, 0xe0), 0.10 + t01 * 0.16) };
+                    c.fill_circle(x, y, r, col);
+                    i += 1;
+                    x += step;
+                }
+                j += 1;
+                y += step;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Small sample of a wallpaper for its choice card, inside the given box.
+fn paint_wallpaper_sample(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, h: f32, which: u8) {
+    let thick = t.m.dp(0.67);
+    match which {
+        1 => {
+            c.fill_rect(x, y, w, h, Rgba::rgb(0x0b, 0x14, 0x20));
+            c.fill_circle(x + w * 0.78, y + h * 0.35, h * 0.15, t.pal.accent);
+            wallpaper_ridge_layer(c, x, y, w, h, &[(0.0, 0.62), (0.12, 0.42), (0.25, 0.62), (0.38, 0.34), (0.50, 0.60), (0.65, 0.48), (0.78, 0.68), (0.90, 0.55), (1.0, 0.68)], y + h * 0.75, Rgba::rgb(0x39, 0x50, 0x66), mix(Rgba::rgb(0x39, 0x50, 0x66), t.pal.accent, 0.42), thick);
+            wallpaper_ridge_layer(c, x, y, w, h, &[(0.0, 0.82), (0.16, 0.68), (0.30, 0.82), (0.46, 0.64), (0.62, 0.86), (0.78, 0.72), (0.92, 0.86), (1.0, 0.80)], y + h * 0.94, Rgba::rgb(0x1a, 0x28, 0x37), mix(Rgba::rgb(0x1a, 0x28, 0x37), t.pal.accent, 0.36), thick);
+        }
+        2 => {
+            c.fill_rect(x, y, w, h, Rgba::rgb(0x0b, 0x0d, 0x14));
+            let cx = x + w * 0.65;
+            let cy = y + h * 0.5;
+            for (i, k) in [0.17f32, 0.29, 0.42, 0.56].iter().enumerate() {
+                c.stroke_circle(cx, cy, h * *k, thick, mix(Rgba::rgb(0x2b, 0x30, 0x40), t.pal.accent, i as f32 * 0.14));
+            }
+            c.fill_circle(cx + h * 0.29 * 0.86, cy - h * 0.29 * 0.5, h * 0.035, t.pal.accent);
+            c.fill_circle(cx, cy, h * 0.04, mix(t.pal.accent, Rgba::rgb(255, 255, 255), 0.12));
+        }
+        3 => {
+            c.fill_rect(x, y, w, h, Rgba::rgb(0x0b, 0x0b, 0x0d));
+            let step = (h / 8.0).max(t.m.dp(3.0));
+            let mut yy = y + step * 0.5;
+            let mut j = 0;
+            while yy < y + h {
+                let mut xx = x + step * 0.5;
+                let mut i = 0;
+                while xx < x + w {
+                    let col = if (i + j * 3) % 23 == 0 { t.pal.accent } else { mix(Rgba::rgb(0x0b, 0x0b, 0x0d), Rgba::rgb(0xd1, 0xd7, 0xe0), 0.16 + ((i + j) % 5) as f32 * 0.03) };
+                    c.fill_circle(xx, yy, (h * 0.008).max(1.1), col);
+                    i += 1; xx += step;
+                }
+                j += 1; yy += step;
+            }
+        }
+        _ => {
+            c.fill_rect(x, y, w, h, Rgba::rgb(0, 0, 0));
+            c.line(x + w * 0.38, y + h * 0.4, x + w * 0.62, y + h * 0.6, thick * 2.0, Rgba::rgb(0x3a, 0x3d, 0x44));
+            c.line(x + w * 0.62, y + h * 0.4, x + w * 0.38, y + h * 0.6, thick * 2.0, Rgba::rgb(0x3a, 0x3d, 0x44));
+        }
+    }
+}
+
+/// The Wallpaper page: four presets, in the same graphite cards as the theme page.
+pub fn wallpaper(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let m = &t.m;
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let top = m.content_top;
+    let gap = m.dp(12.0);
+    let w = (m.w as f32 - m.margin * 2.0 - gap) / 2.0;
+    let h = m.dp(146.0);
+    let names = [texts::wallpaper::NONE, texts::wallpaper::RIDGE, texts::wallpaper::ORBIT, texts::wallpaper::DOTS];
+    for (i, name) in names.iter().enumerate() {
+        let x = m.margin + (i % 2) as f32 * (w + gap);
+        let y = top + (i / 2) as f32 * (h + gap);
+        c.fill_round_rect(x, y, w, h, m.dp(22.0), t.pal.card);
+        paint_wallpaper_sample(&mut c, t, x + m.dp(10.0), y + m.dp(10.0), w - m.dp(20.0), h - m.dp(56.0), i as u8);
+        c.text_top(&f.heading, l.pick(*name), x + m.dp(16.0), y + h - m.dp(37.0), m.row_title_px, t.pal.text, Some(w - m.dp(32.0)));
+        if s.wallpaper == i as u8 {
+            c.stroke_round_rect(x + 1.0, y + 1.0, w - 2.0, h - 2.0, m.dp(21.0), m.dp(2.0), t.pal.accent);
+        }
+        out.push(Hit { rect: Rect::new(x, y, w, h), action: Action::Wallpaper(i as u8) });
+    }
+    let bottom = top + 2.0 * (h + gap) - gap;
+    let note = widgets::footnote(&mut c, t, f, bottom + m.dp(6.0), l.pick(texts::wallpaper::NOTE));
+    Frame::new(t, c.crop_height(fitted(t, note)), out, l.pick(texts::page::WALLPAPER), top)
 }

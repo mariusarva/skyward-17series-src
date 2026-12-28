@@ -16,8 +16,8 @@ const BATTERY_EVERY: Duration = Duration::from_secs(1);
 const ALL_EVERY: u32 = 30;
 
 pub enum Reading {
-    /// The battery, and when reading it started.
-    Battery(Result<Option<Battery>>, Instant),
+    /// The battery, the phone's warmth, and when reading it started.
+    Battery(Result<Option<Battery>>, skyward_info::Temperatures, Instant),
     /// All the readings, and when taking them started.
     All(Box<Result<DeviceInfo>>, Instant),
 }
@@ -54,7 +54,7 @@ impl Readings {
                     let reading = if !at_once && ticks.is_multiple_of(ALL_EVERY) {
                         Reading::All(Box::new(skyward_info::collect(&cfg)), at)
                     } else {
-                        Reading::Battery(skyward_info::battery_now(), at)
+                        Reading::Battery(skyward_info::battery_now(), skyward_info::temperatures(), at)
                     };
                     if !tell.tell(reading) {
                         return;

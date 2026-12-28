@@ -5,7 +5,7 @@
 //! a time zone by its name in the tz database, a part or a place by its
 //! name, so a later version that lists them otherwise reads them the same.
 
-use crate::app::{Place, State, SystemZone, SCREEN_OFF, TIME_ZONES};
+use crate::app::{AutoRoot, Place, State, SystemZone, AOD_DATES, SCREEN_OFF, TIME_ZONES};
 use crate::Lang;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,23 @@ pub struct Settings {
     /// names none, as fastboot's does.
     pub spoken: Option<String>,
     pub dark: bool,
+    /// The theme, by the name [`crate::theme::Kind::name`] gives it: empty in
+    /// a file written before there were themes.
+    #[serde(default)]
+    pub theme: String,
+    /// The theme follows the installed system's dark mode.
+    #[serde(default)]
+    pub follow_system: bool,
+    /// The accent chosen in place of the theme's, by its name; empty or
+    /// unknown for the theme's own.
+    #[serde(default)]
+    pub accent: String,
+    /// The pages are light by day and dark by night.
+    #[serde(default)]
+    pub night_theme: bool,
+    /// Wallpaper behind the home page: 0 none, 1 ridge, 2 orbit, 3 dots.
+    #[serde(default)]
+    pub wallpaper: u8,
     /// The screen's brightness, as a share of the panel's normal maximum:
     /// the light itself, wherever the slider's scale has it.
     pub brightness: f32,
@@ -51,11 +68,28 @@ pub struct Settings {
     /// name in the tz database, for a start before the data partition
     /// opens.
     pub system_time_zone: Option<String>,
+    /// The clock is told in twelve hours rather than twenty-four.
+    pub hour12: bool,
+    /// The date the charging screen shows, by its name in [`AOD_DATES`].
+    pub aod_date: String,
+    /// A touch on the dark panel brings up the always-on screen.
+    pub aod_tap: bool,
+    /// Two touches in quick succession light the panel.
+    pub wake_tap: bool,
     pub vibrate: bool,
     /// The vibration slider's place, from 0 at its left end to 1.
     pub vibration: f32,
     /// A computer connected over USB is offered internal storage.
     pub file_transfer: bool,
+    /// The owner's shared storage is served over the WLAN, read-only.
+    pub file_serve: bool,
+    /// An update applied from the install page is merged there and then.
+    pub merge_after: bool,
+    /// The root manager that patches the new slot after an update, by its
+    /// name; none while nothing is to be patched.
+    pub auto_root: String,
+    /// Fetch the latest KernelSU release for the next install.
+    pub kernel_su_online: bool,
     /// A computer connected over USB gets a root shell over adb.
     pub adb: bool,
     /// The WLAN's switch is on, and the WLAN comes on again with the
@@ -134,14 +168,27 @@ impl Settings {
             language: state.language_chosen.then(|| state.lang.tag().to_string()),
             spoken: Some(state.lang.tag().to_string()),
             dark: state.dark,
+            theme: state.theme.name().to_string(),
+            follow_system: state.follow_system,
+            accent: state.accent.name().to_string(),
+            night_theme: state.night_theme,
+            wallpaper: state.wallpaper,
             brightness: state.brightness,
             screen_off: SCREEN_OFF[state.screen_off].map_or(0, |ms| ms / 1000),
             follow_system_time_zone: state.follow_system_zone,
             time_zone: TIME_ZONES[state.time_zone].tz.to_string(),
             system_time_zone: state.system_zone.as_ref().map(|zone| zone.name.clone()),
+            hour12: state.hour12,
+            aod_date: AOD_DATES[state.aod_date].to_string(),
+            aod_tap: state.aod_tap,
+            wake_tap: state.wake_tap,
             vibrate: state.vibrate,
             vibration: state.vibration,
             file_transfer: state.file_transfer,
+            file_serve: state.file_serve,
+            merge_after: state.merge_after,
+            auto_root: state.auto_root.name().to_string(),
+            kernel_su_online: state.kernel_su_online,
             adb: state.adb,
             wlan: state.wlan_on,
             install: Install { check_signature: state.check_signature, keep_recovery: state.keep_recovery },
@@ -187,10 +234,27 @@ impl Settings {
             state.lang = lang;
             state.language_chosen = true;
         }
-        state.dark = self.dark;
+        // A file written before the themes existed names none, so it keeps
+        // the one of the two it could have said.
+        state.theme = crate::theme::Kind::from_name(&self.theme)
+            .unwrap_or(if self.dark { crate::theme::Kind::Obsidian } else { crate::theme::Kind::Dawn });
+        state.dark = state.theme.dark();
+        state.follow_system = self.follow_system;
+        state.accent = crate::theme::Accent::from_name(&self.accent).unwrap_or_default();
+        state.night_theme = self.night_theme;
+          state.wallpaper = self.wallpaper.min(3);
+        if state.follow_system && let Some(dark) = state.system_dark {
+            state.dark = dark;
+        }
         if (0.0..=1.0).contains(&self.brightness) {
             state.brightness = self.brightness;
         }
+        state.hour12 = self.hour12;
+        if let Some(k) = AOD_DATES.iter().position(|n| *n == self.aod_date) {
+            state.aod_date = k;
+        }
+        state.aod_tap = self.aod_tap;
+        state.wake_tap = self.wake_tap;
         if let Some(at) = SCREEN_OFF.iter().position(|off| off.map_or(0, |ms| ms / 1000) == self.screen_off) {
             state.screen_off = at;
         }
@@ -206,6 +270,12 @@ impl Settings {
             state.vibration = self.vibration;
         }
         state.file_transfer = self.file_transfer;
+        state.file_serve = self.file_serve;
+        state.merge_after = self.merge_after;
+        if let Some(root) = AutoRoot::named(&self.auto_root) {
+            state.auto_root = root;
+        }
+        state.kernel_su_online = self.kernel_su_online;
         state.adb = self.adb;
         state.wlan_on = self.wlan;
         state.check_signature = self.install.check_signature;
@@ -356,6 +426,8 @@ mod tests {
             wlan_on: true,
             check_signature: true,
             keep_recovery: false,
+            auto_root: AutoRoot::KernelSu,
+            kernel_su_online: true,
             backup: [false, true, true, true, false],
             backup_to: Place::UsbDrive,
             compress: true,
@@ -372,6 +444,8 @@ mod tests {
         assert!(!back.follow_system_zone && back.wlan_on);
         assert!(!back.adb && !back.file_transfer, "each of the port's switches off");
         assert_eq!(back.system_zone, state.system_zone, "a zone of the system's that the pages do not list");
+        assert_eq!(back.auto_root, AutoRoot::KernelSu, "the chosen root patches the new slot after an install");
+        assert!(back.kernel_su_online, "the next KernelSU install asks for the latest release");
     }
 
     #[test]
@@ -386,6 +460,7 @@ mod tests {
         assert_eq!(json["system_time_zone"], "Europe/Rome", "by the name the system gives it");
         assert_eq!(json["backup"]["parts"], serde_json::json!(["boot", "modem"]));
         assert_eq!(json["logs"]["to"], "temporary");
+        assert_eq!(json["auto_root"], "none");
         assert_eq!(json["logs"]["skipped"], serde_json::json!([]), "every log is exported at first");
         assert_eq!(json["wlan"], false, "the WLAN starts off");
         assert_eq!(json["spoken"], "zh-Hans");

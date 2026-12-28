@@ -76,6 +76,52 @@ const FORMS: [(&str, PluralCategory); 6] = [
 ];
 
 fn main() {
+    // The build's own facts, for the About page: when it was made, and by
+    // whom. SKYWARD_BUILD_BY and SKYWARD_BUILD_TIME let a build pin them;
+    // otherwise the account that runs the build and the machine's clock are
+    // used, with PowerShell telling the time on Windows where `date` is not
+    // there.
+    let by = env::var("SKYWARD_BUILD_BY")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| env::var("USER").ok().filter(|name| !name.trim().is_empty()))
+        .or_else(|| env::var("LOGNAME").ok().filter(|name| !name.trim().is_empty()))
+        .unwrap_or_else(|| "酷安众泰集团门卫大爷".to_string());
+    let time = env::var("SKYWARD_BUILD_TIME")
+        .ok()
+        .filter(|time| !time.trim().is_empty())
+        .or_else(|| {
+            std::process::Command::new("date")
+                .arg("+%Y-%m-%d %H:%M")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            if cfg!(windows) {
+                std::process::Command::new("powershell")
+                    .args(["-NoProfile", "-Command", "Get-Date -Format 'yyyy-MM-dd HH:mm'"])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .and_then(|o| String::from_utf8(o.stdout).ok())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| "unknown".to_string());
+    println!("cargo:rustc-env=SKYWARD_BUILD_BY={by}");
+    println!("cargo:rustc-env=SKYWARD_BUILD_TIME={time}");
+    println!("cargo:rerun-if-env-changed=SKYWARD_BUILD_BY");
+    println!("cargo:rerun-if-env-changed=SKYWARD_BUILD_TIME");
+    println!("cargo:rerun-if-env-changed=USER");
+    println!("cargo:rerun-if-env-changed=LOGNAME");
+
     let folder = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("locales");
     println!("cargo:rerun-if-changed={}", folder.display());
     let known: BTreeSet<String> = LANGUAGES.iter().map(|l| format!("{}.toml", l.tag)).collect();

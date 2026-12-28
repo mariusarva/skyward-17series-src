@@ -50,10 +50,19 @@ pub struct DeviceInfo {
     pub security_patch: Option<PatchLevel>,
     pub kernel: Option<String>,
     pub storage: Option<Storage>,
+    /// The bytes free in the data partition, where it is open to count; none
+    /// where it is not, as while it is still locked.
+    pub data_free: Option<u64>,
+    /// What root the phone's boot images carry.
+    pub root: Root,
     pub battery: Option<Battery>,
+    pub temperatures: Temperatures,
     pub slot: Option<Slot>,
     pub snapshot: SnapshotState,
     pub boot: Boot,
+    /// Whether the installed system keeps its dark theme on, from its
+    /// settings; none where they cannot be read.
+    pub system_dark: Option<bool>,
 }
 
 impl DeviceInfo {
@@ -77,10 +86,14 @@ impl DeviceInfo {
             security_patch: None,
             kernel: None,
             storage: None,
+            data_free: None,
+            root: Root::default(),
             battery,
+            temperatures: Temperatures::default(),
             slot: None,
             snapshot: SnapshotState::None,
             boot: Boot { unlocked: None, verified: None },
+            system_dark: None,
         }
     }
 }
@@ -171,6 +184,49 @@ pub struct Boot {
     pub verified: Option<String>,
 }
 
+/// The phone's warmth, in tenths of a degree Celsius, from the thermal
+/// zones: the hottest CPU sensor and the wireless chip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Temperatures {
+    pub cpu: Option<i32>,
+    pub wifi: Option<i32>,
+}
+
+const THERMAL: &str = "/sys/class/thermal";
+
+/// Read the warmth of the phone from the thermal zones. A zone that cannot
+/// be read is left out; where none can, both are none.
+pub fn temperatures() -> Temperatures {
+    let mut cpu: Option<i32> = None;
+    let mut wifi: Option<i32> = None;
+    let Ok(entries) = fs::read_dir(THERMAL) else {
+        return Temperatures::default();
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("thermal_zone") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(kind) = fs::read_to_string(path.join("type")) else {
+            continue;
+        };
+        let Ok(raw) = fs::read_to_string(path.join("temp")) else {
+            continue;
+        };
+        let Ok(milli) = raw.trim().parse::<i64>() else {
+            continue;
+        };
+        let tenths = (milli / 100) as i32;
+        let kind = kind.trim();
+        if kind.starts_with("cpu") {
+            cpu = Some(cpu.map_or(tenths, |was| was.max(tenths)));
+        } else if kind.contains("wifi") {
+            wifi = Some(wifi.map_or(tenths, |was| was.max(tenths)));
+        }
+    }
+    Temperatures { cpu, wifi }
+}
 /// The properties exported with the logs, of all the phone sets: how it
 /// started, what it is and what is installed on it. None tells one phone
 /// from the others of its model, as a serial number does.
@@ -302,12 +358,10 @@ pub fn collect(cfg: &DeviceConfig) -> Result<DeviceInfo> {
 /// cannot be read, as the pages do when they come up.
 pub fn collect_with(cfg: &DeviceConfig, battery: Option<Battery>) -> Result<DeviceInfo> {
     let d = &cfg.display;
-    let unlocked = match skyward_block::boot_param("androidboot.vbmeta.device_state")?.as_deref() {
-        None => None,
-        Some("locked") => Some(false),
-        Some("unlocked") => Some(true),
-        Some(other) => bail!("androidboot.vbmeta.device_state {other:?}"),
-    };
+    let flash = skyward_block::boot_param("androidboot.flash.locked")?;
+    let vbmeta = skyward_block::boot_param("androidboot.vbmeta.device_state")?;
+    let verified = skyward_block::boot_param("androidboot.verifiedbootstate")?;
+    let unlocked = unlocked(flash.as_deref(), vbmeta.as_deref(), verified.as_deref());
     let system = SystemProps::current()?;
     Ok(DeviceInfo {
         // The system names the exact edition; the configured model covers a
@@ -326,11 +380,242 @@ pub fn collect_with(cfg: &DeviceConfig, battery: Option<Battery>) -> Result<Devi
         security_patch: system.get("ro.build.version.security_patch").map(|s| s.parse()).transpose()?,
         kernel: Some(kernel_release()?),
         storage: Some(storage()?),
+        data_free: data_free(),
+        root: root_now(),
         battery,
+        temperatures: temperatures(),
         slot: skyward_vab::current_slot()?,
         snapshot: skyward_vab::snapshot_state()?,
-        boot: Boot { unlocked, verified: skyward_block::boot_param("androidboot.verifiedbootstate")? },
+        boot: Boot { unlocked, verified },
+        system_dark: system_dark(),
     })
+}
+
+/// Whether the installed system's dark theme is on, from the settings it
+/// keeps under /data once it is open. HyperOS keeps its own switch in the
+/// system settings; plain Android keeps the night mode in the secure ones.
+fn system_dark() -> Option<bool> {
+    if let Ok(raw) = std::fs::read("/data/system/users/0/settings_system.xml")
+        && let Some(v) = abx_setting(&raw, "dark_mode_enable")
+    {
+        return Some(v == "1");
+    }
+    if let Ok(raw) = std::fs::read("/data/system/users/0/settings_secure.xml")
+        && let Some(v) = abx_setting(&raw, "ui_night_mode")
+    {
+        return match v.as_str() {
+            "2" => Some(true),
+            "1" => Some(false),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// One setting out of an Android binary XML (ABX) settings file: the value of
+/// `key`, by the id or name it is written under.
+fn abx_setting(raw: &[u8], key: &str) -> Option<String> {
+    if raw.get(..4)? != b"ABX\0" {
+        return None;
+    }
+    let mut i = 4;
+    let mut pool: Vec<String> = Vec::new();
+    let mut tag = String::new();
+    let mut id = String::new();
+    let mut name = String::new();
+    let mut value = String::new();
+    while i < raw.len() {
+        let token = raw[i];
+        i += 1;
+        let (ty, cmd) = (token & 0xF0, token & 0x0F);
+        match cmd {
+            0x0F => {
+                let attr = abx_interned(raw, &mut i, &mut pool)?;
+                let v = abx_value(raw, &mut i, ty, &mut pool)?;
+                match attr.as_str() {
+                    "id" => id = v,
+                    "name" => name = v,
+                    "value" => value = v,
+                    _ => {}
+                }
+            }
+            0x02 => {
+                if tag == "setting" && (id == key || name == key) {
+                    return Some(value);
+                }
+                tag = abx_interned(raw, &mut i, &mut pool)?;
+                id.clear();
+                name.clear();
+                value.clear();
+            }
+            0x03 => {
+                if tag == "setting" && (id == key || name == key) {
+                    return Some(value);
+                }
+                tag.clear();
+                abx_interned(raw, &mut i, &mut pool)?;
+            }
+            0x04 => {
+                // Text: a string, which settings files rarely carry.
+                match ty {
+                    0x20 => {
+                        abx_str(raw, &mut i)?;
+                    }
+                    0x30 => {
+                        abx_interned(raw, &mut i, &mut pool)?;
+                    }
+                    _ => return None,
+                }
+            }
+            0x00 | 0x01 => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn abx_u16(raw: &[u8], i: &mut usize) -> Option<u16> {
+    let b = raw.get(*i..*i + 2)?;
+    *i += 2;
+    Some(u16::from_be_bytes([b[0], b[1]]))
+}
+
+fn abx_str(raw: &[u8], i: &mut usize) -> Option<String> {
+    let len = abx_u16(raw, i)? as usize;
+    let b = raw.get(*i..*i + len)?;
+    *i += len;
+    String::from_utf8(b.to_vec()).ok()
+}
+
+fn abx_interned(raw: &[u8], i: &mut usize, pool: &mut Vec<String>) -> Option<String> {
+    let idx = abx_u16(raw, i)?;
+    if idx == 0xFFFF {
+        let s = abx_str(raw, i)?;
+        pool.push(s.clone());
+        Some(s)
+    } else {
+        pool.get(idx as usize).cloned()
+    }
+}
+
+fn abx_value(raw: &[u8], i: &mut usize, ty: u8, pool: &mut Vec<String>) -> Option<String> {
+    match ty {
+        0x20 => abx_str(raw, i),
+        0x30 => abx_interned(raw, i, pool),
+        0x60 | 0x70 => {
+            let b = raw.get(*i..*i + 4)?;
+            *i += 4;
+            Some(i32::from_be_bytes([b[0], b[1], b[2], b[3]]).to_string())
+        }
+        0x80 | 0x90 => {
+            let b = raw.get(*i..*i + 8)?;
+            *i += 8;
+            let arr: [u8; 8] = b.try_into().ok()?;
+            Some(i64::from_be_bytes(arr).to_string())
+        }
+        0xA0 => {
+            let b = raw.get(*i..*i + 4)?;
+            *i += 4;
+            let arr: [u8; 4] = b.try_into().ok()?;
+            Some(f32::from_be_bytes(arr).to_string())
+        }
+        0xB0 => {
+            let b = raw.get(*i..*i + 8)?;
+            *i += 8;
+            let arr: [u8; 8] = b.try_into().ok()?;
+            Some(f64::from_be_bytes(arr).to_string())
+        }
+        0xC0 => Some("true".into()),
+        0xD0 => Some("false".into()),
+        0x10 => Some(String::new()),
+        0x40 | 0x50 => {
+            let len = abx_u16(raw, i)? as usize;
+            let b = raw.get(*i..*i + len)?;
+            *i += len;
+            Some(b.iter().map(|x| format!("{x:02x}")).collect())
+        }
+        _ => None,
+    }
+}
+
+/// Whether the bootloader lets its boot images be written, from the names
+/// it leaves in its parameters: the state it names, or the colour it
+/// booted in where it names no state. Orange and red are a phone whose own
+/// keys it no longer checks, which is what unlocking it makes.
+fn unlocked(flash_locked: Option<&str>, vbmeta: Option<&str>, verified: Option<&str>) -> Option<bool> {
+    if flash_locked == Some("0") || vbmeta == Some("unlocked") || matches!(verified, Some("orange") | Some("red")) {
+        return Some(true);
+    }
+    if flash_locked == Some("1") || vbmeta == Some("locked") || matches!(verified, Some("green") | Some("yellow")) {
+        return Some(false);
+    }
+    None
+}
+
+/// What root the phone carries, as the recovery reads it off the boot images
+/// themselves: which solution's entries the ramdisk holds, and the partition
+/// they are patched into. A phone with no root has neither.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Root {
+    /// The solution found, named as its project names it.
+    pub solution: Option<String>,
+    /// `init_boot` or `boot`: where the ramdisk it patches is.
+    pub partition: Option<String>,
+}
+
+impl Root {
+    /// Whether a solution's images were found.
+    pub fn installed(&self) -> bool {
+        self.solution.is_some()
+    }
+}
+
+/// The bytes free in the data partition, where it is mounted; none where it
+/// is not, as while the partition is still locked. Read every time the
+/// details are, so a page that outlives the unlock sees the room they leave.
+fn data_free() -> Option<u64> {
+    #[cfg(target_os = "android")]
+    {
+        skyward_block::mount::space(std::path::Path::new("/data")).ok().map(|space| space.available)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        None
+    }
+}
+
+/// The names each root solution leaves among the entries of the ramdisk it
+/// patches, in lower case: the entries themselves are named differently from
+/// one version to the next, but every one of them carries these.
+const SOLUTIONS: [(&str, &[&str]); 3] =
+    [("Magisk", &["magisk"]), ("KernelSU", &["kernelsu", "ksud"]), ("APatch", &["apatch", "apd"])];
+
+/// What root the phone's boot images carry: the first solution found, in
+/// init_boot before boot, since a phone of this layout keeps there the
+/// ramdisk a root patches. The ramdisk is compressed, so it is decompressed
+/// first; a partition that cannot be read or unpacked is passed over rather
+/// than taken for a phone without root.
+fn root_now() -> Root {
+    #[cfg(target_os = "android")]
+    {
+        let Ok(Some(slot)) = skyward_vab::current_slot() else { return Root::default() };
+        for partition in ["init_boot", "boot"] {
+            let path = format!("/dev/block/by-name/{partition}{}", slot.suffix());
+            let Ok(image) = skyward_bootimg::BootImage::read(std::path::Path::new(&path)) else { continue };
+            let Ok(ramdisk) = skyward_bootimg::Ramdisk::decode(&image.ramdisk) else { continue };
+            let names: Vec<String> = ramdisk.entries.iter().map(|entry| entry.name.to_ascii_lowercase()).collect();
+            for (solution, needles) in SOLUTIONS {
+                if needles.iter().any(|needle| names.iter().any(|name| name.contains(needle))) {
+                    return Root { solution: Some(solution.to_string()), partition: Some(partition.to_string()) };
+                }
+            }
+        }
+        Root::default()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Root::default()
+    }
 }
 
 /// The property Android keeps its time zone under, by the zone's name in
@@ -638,6 +923,16 @@ mod tests {
     }
 
     #[test]
+    fn the_bootloader_unlocked_state_is_read_from_any_name_the_phone_gives_it() {
+        assert_eq!(unlocked(Some("0"), None, None), Some(true));
+        assert_eq!(unlocked(None, Some("unlocked"), None), Some(true));
+        assert_eq!(unlocked(None, None, Some("orange")), Some(true));
+        assert_eq!(unlocked(None, None, Some("red")), Some(true));
+        assert_eq!(unlocked(Some("1"), None, None), Some(false));
+        assert_eq!(unlocked(None, Some("locked"), None), Some(false));
+        assert_eq!(unlocked(None, None, Some("green")), Some(false));
+        assert_eq!(unlocked(None, None, None), None, "a phone that names none of them leaves it unknown");
+}
     fn a_report_tells_what_is_known_of_the_phone_and_then_the_properties() {
         let info = DeviceInfo {
             model: "Xiaomi 13 Ultra".into(),

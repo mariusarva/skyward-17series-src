@@ -18,6 +18,11 @@ pub enum Switch {
     Vibrate,
     /// Offer internal storage to a computer over USB.
     FileTransfer,
+    /// Serve the owner's shared storage over the WLAN, read-only.
+    FileServe,
+    /// Merge an update right after the install, rather than after the
+    /// system's first start.
+    MergeAfter,
     /// Give a computer a root shell over adb.
     Adb,
     /// Compress a backup.
@@ -33,12 +38,57 @@ pub enum Switch {
     Wlan,
     /// Show the password typed rather than a dot for each character.
     ShowPassword,
+    /// A touch on the dark panel brings up the always-on screen.
+    AodTap,
+    /// Two touches in quick succession light the panel.
+    WakeTap,
+    /// Write dm-verity on the AVB page.
+    AvbVerity,
+    /// Write the bootloader's verification on the AVB page.
+    AvbVerification,
+    /// Take the theme the installed system's dark mode asks for.
+    FollowSystem,
+    /// The pages are light by day and dark by night, by the clock.
+    NightTheme,
+    /// Dark now or light now, from the quick panel.
+    Dark,
     /// Keep the time zone the installed system is set to.
     SystemTimeZone,
     /// Leave the backups in internal storage when it is wiped.
     KeepBackups,
     /// Leave the second system when a factory reset keeps files.
     KeepSystems,
+    /// Fetch the latest KernelSU release for the next install.
+    KernelSuOnline,
+}
+
+/// Which root manager patches the new slot after an install. Only one may
+/// be installed, so only one may be chosen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AutoRoot {
+    #[default]
+    None,
+    KernelSu,
+    Magisk,
+}
+
+impl AutoRoot {
+    pub fn name(self) -> &'static str {
+        match self {
+            AutoRoot::None => "none",
+            AutoRoot::KernelSu => "kernelsu",
+            AutoRoot::Magisk => "magisk",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<AutoRoot> {
+        match name {
+            "none" => Some(AutoRoot::None),
+            "kernelsu" => Some(AutoRoot::KernelSu),
+            "magisk" => Some(AutoRoot::Magisk),
+            _ => None,
+        }
+    }
 }
 
 /// A log the logs page exports.
@@ -397,7 +447,13 @@ impl App {
         }
         let before = self.offsets();
         self.state.now = minute;
-        if matches!(self.screen(), Screen::TimeZone | Screen::TimeZones(_)) && self.offsets() != before {
+        // At night's edge the pages change colours, so they are drawn again.
+        let dark = self.theme_kind().dark();
+        let recolored = self.state.dark != dark;
+        if recolored {
+            self.state.dark = dark;
+        }
+        if (matches!(self.screen(), Screen::TimeZone | Screen::TimeZones(_)) && self.offsets() != before) || recolored {
             self.refresh();
         }
     }
@@ -516,11 +572,14 @@ mod tests {
     fn theme_previews_switch_the_theme() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Settings, W, H, PPD);
-        tap(&mut app, &f, &i, Action::Theme { dark: true });
+        tap(&mut app, &f, &i, Action::Theme(crate::theme::Kind::Dawn));
+        assert_eq!(app.state.theme, crate::theme::Kind::Dawn);
+        assert!(!app.state.dark);
+        assert!(!app.theme().dark);
+        tap(&mut app, &f, &i, Action::Theme(crate::theme::Kind::Obsidian));
+        assert_eq!(app.state.theme, crate::theme::Kind::Obsidian);
         assert!(app.state.dark);
         assert!(app.theme().dark);
-        tap(&mut app, &f, &i, Action::Theme { dark: false });
-        assert!(!app.state.dark);
     }
 
     #[test]

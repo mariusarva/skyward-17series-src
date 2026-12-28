@@ -17,9 +17,9 @@ use crate::lang::{same, Lang, Text};
 use crate::line::Line;
 use crate::motion::{self, Spring};
 use crate::pages::{self, Band, Ctx};
-use crate::sprite::{Blurs, Sprite};
 use crate::search;
 use crate::settings::Settings;
+use crate::sprite::{Blurs, Sprite};
 use crate::term::{self, Term, TermKey};
 use crate::texts;
 use crate::theme::Theme;
@@ -48,8 +48,11 @@ mod filesystem;
 mod frame;
 mod input;
 mod install;
+mod kernel_su;
 mod keys;
+mod magisk;
 mod manager;
+mod modules;
 mod mount;
 mod nav;
 mod power;
@@ -76,7 +79,10 @@ pub use entry::*;
 pub use filesystem::*;
 pub use frame::*;
 pub use install::*;
+pub use kernel_su::*;
+pub use magisk::*;
 pub use manager::*;
+pub use modules::*;
 pub use mount::*;
 pub use prefs::*;
 pub use reboot::*;
@@ -88,6 +94,10 @@ pub use terminal::*;
 pub use update::*;
 pub use wipe::*;
 pub use wlan::*;
+
+/// The dates the charging screen can show, by name: the month and day with
+/// the lunar date, the whole date, or none.
+pub const AOD_DATES: [&str; 3] = ["lunar", "full", "none"];
 
 /// The pages of the recovery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +116,8 @@ pub enum Screen {
     /// A place's folders and the files in them that can be installed, to
     /// choose one.
     Choose(Place),
+    /// A place's files, to choose a `kernelsu.ko` from.
+    ChooseKo(Place),
     /// Installing a package, which the computer sends with `adb sideload`
     /// or which is a file chosen in a place, and how it went.
     Installing,
@@ -116,6 +128,8 @@ pub enum Screen {
     /// Finding a feature or partition by name, typed on the screen's own
     /// keyboard.
     Search,
+    /// Finding a file in the folder the file manager shows.
+    FileSearch,
     Backup,
     /// The backups found, to restore one.
     Restore,
@@ -160,6 +174,35 @@ pub enum Screen {
     TimeZone,
     /// The time zones of one part of the world.
     TimeZones(Region),
+    /// Twelve hours or twenty-four, for the clock everywhere.
+    TimeFormat,
+    /// The date the charging screen shows.
+    AodDate,
+    /// How the file manager orders the entries of a folder.
+    FileSort,
+    /// The vbmeta flags of the slot: dm-verity and the bootloader's
+    /// verification.
+    Avb,
+    /// Root's own page: what is installed, the modules, and patching the
+    /// new slot after an install.
+    Root,
+    /// KernelSU's payloads, the KMI to write, and writing it into the
+    /// current slot's boot image.
+    KernelSu,
+    /// The KMI the KernelSU page writes.
+    KernelSuKmi,
+    /// The kernel module KernelSU writes: the one its KMI names, or a
+    /// `kernelsu.ko` chosen here.
+    KernelSuModule,
+    /// Magisk's boot patcher, and writing it into the current slot's boot
+    /// image.
+    Magisk,
+    /// The modules the phone's own system loads.
+    Modules,
+    /// One module, with the switch and the uninstall mark.
+    ModuleInfo,
+    /// What flashing and decrypting have said, and what this phone is.
+    Output,
     /// Saving the logs, as a bug report asks for them.
     Logs,
     /// Where an update the system installed stands, and merging it into
@@ -168,6 +211,9 @@ pub enum Screen {
     /// Skyward's newest release, and updating to it: its build for the
     /// phone downloaded and written into the recovery partitions.
     SkywardUpdate,
+    /// The theme the pages are drawn in, and every one this build has.
+    Theme,
+    Wallpaper,
     /// Skyward's own licence.
     License,
     /// The interface typeface and the terms it is used under.
@@ -194,6 +240,8 @@ pub enum Screen {
     /// A new name for the entry the file page shows, typed on the screen's
     /// keyboard.
     Rename,
+    /// The paths the file manager can start from.
+    Places,
     /// The name of a folder to make in the folder the file manager shows,
     /// typed on the screen's keyboard.
     NewFolder,
@@ -248,6 +296,12 @@ pub enum Confirm {
     RunScript,
     /// Merge the update that waits in the slot the phone runs from.
     Merge,
+    /// Write the vbmeta flags the AVB page shows.
+    Avb,
+    /// Write the KMI the KernelSU page chose into the current slot.
+    KernelSu,
+    /// Write Magisk into the current slot.
+    Magisk,
     /// Give the data partition's files the SELinux labels the installed
     /// system's rules give them.
     Relabel,
@@ -273,8 +327,18 @@ pub enum Action {
     /// Try opening the data partition again, after it did not open.
     OpenData,
     Back,
-    Theme { dark: bool },
+    /// A part of a dialog that answers nothing: it keeps a touch from
+    /// reaching the page under the dialog.
+    Nothing,
+    /// Draw the pages in this theme.
+    Theme(crate::theme::Kind),
+    /// The wallpaper behind the home page: 0 none, 1 ridge, 2 orbit, 3 dots.
+    Wallpaper(u8),
+    /// Draw the pages with this accent in place of the theme's own.
+    Accent(crate::theme::Accent),
     Toggle(Switch),
+    /// Turn the torch on or off.
+    Torch,
     RebootTarget(usize),
     /// Choose or leave out what the wipe page erases.
     WipeItem(Wipe),
@@ -306,6 +370,15 @@ pub enum Action {
     ScreenOff(usize),
     /// Keep the time zone at this place in [`TIME_ZONES`].
     TimeZone(usize),
+    /// Tell the clock in twelve hours, rather than in twenty-four.
+    Hour12(bool),
+    /// Show this date on the charging screen, by its place in [`AOD_DATES`].
+    AodDate(usize),
+    /// Order the file manager's files this way, by its place in
+    /// [`SORT_KEYS`].
+    SortKey(usize),
+    /// Put the files in descending order, or ascending.
+    SortOrder(bool),
     /// Speak this language.
     Language(Lang),
     /// Tick or untick a part of the backup, by its place in
@@ -349,6 +422,14 @@ pub enum Action {
     ClearSearch,
     /// Leave the search, by the round button beside its field.
     CloseSearch,
+    /// Open the file manager's search field and its keys.
+    FilesSearch,
+    /// Put the file manager's keys away, leaving what is typed.
+    CloseFilesSearch,
+    /// Empty the file manager's search field.
+    ClearFilesSearch,
+    /// Show the file manager at one of the places it can start from.
+    OpenPlace(usize),
     /// Open the file manager's entry at this place in the folder: a folder
     /// to look in, a text file to edit, or what can be done with any other.
     OpenEntry(usize),
@@ -357,6 +438,9 @@ pub enum Action {
     /// Open the entry at this place in a place's folder: a folder to look
     /// in, or the file to install.
     ChooseEntry(usize),
+    /// Choose the entry at this place in a place's folder as the
+    /// `kernelsu.ko` to write: a folder to look in, or the file itself.
+    ChooseKoEntry(usize),
     /// Go up to the folder this many levels below the top of the list
     /// shown, by its place in the path shown over the list.
     OpenAncestor(usize),
@@ -392,6 +476,8 @@ pub enum Action {
     EditEntry,
     /// Install the file the file page shows.
     InstallEntry,
+    /// Install the zip the file page shows as a root module.
+    InstallAsModule,
     /// Write the file the editor page shows as it now stands.
     SaveText,
     /// Leave the file the editor shows with its changes not saved: after
@@ -458,6 +544,23 @@ pub enum Action {
     StopDownload,
     /// Install the full package downloaded.
     InstallDownloaded,
+    /// Choose the KMI at this place in KernelSU's list.
+    KernelSuKmi(usize),
+    /// Write the module the KMI names rather than the chosen `kernelsu.ko`.
+    KernelSuModuleBuiltIn,
+    /// Write the backup KernelSU's page found back into its boot image.
+    RestoreKernelSu,
+    /// Write the backup Magisk's page found back into its boot image.
+    RestoreMagisk,
+    /// Open the module at this place in the list.
+    ModuleOpen(usize),
+    /// Switch the module at this place on or off.
+    ModuleToggle(usize),
+    /// Mark the module at this place to go at the next start, or keep it.
+    ModuleRemove(usize),
+    /// Choose which root manager patches the new slot after an install,
+    /// or none; both cannot be installed together.
+    SetAutoRoot(AutoRoot),
     /// Ask GitHub for Skyward's newest release.
     CheckSkyward,
     /// Download the newest release's build for the phone and write it into
@@ -488,6 +591,31 @@ impl Touch {
     }
 }
 
+/// A tap on the dark panel: where the finger came down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tap {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Tap {
+    /// A finger held longer than this is not a tap.
+    pub const MAX_MS: u64 = 180;
+    /// How long after a tap another may come and still be the second of a
+    /// double tap: Android's own window.
+    pub const WINDOW_MS: u64 = 300;
+    /// How far apart two taps of one double tap may land, as a share of the
+    /// screen's width: the slop the phone's own system uses.
+    pub const SLOP: f32 = 0.08;
+
+    /// Whether `other` lands near enough to be the second tap of one double
+    /// tap started by this, on a screen `w` pixels wide.
+    pub fn doubles(&self, other: &Tap, w: f32) -> bool {
+        let slop = Self::SLOP * w;
+        (other.x - self.x).abs() <= slop && (other.y - self.y).abs() <= slop
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     Power,
@@ -498,12 +626,21 @@ pub enum Key {
 
 /// Where a screenshot went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Shot {
-    /// Into the gallery's screenshots, in the owner's shared storage.
+pub enum Shot {    /// Into the gallery's screenshots, in the owner's shared storage.
     Album,
     /// Into the recovery's own memory, to go into the gallery's once the
     /// owner's storage opens.
     Held,
+}
+
+/// What the slot's vbmeta says of the checks the bootloader makes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AvbStatus {
+    pub partition: String,
+    pub verity: bool,
+    pub verification: bool,
+    /// The bootloader is unlocked, which writing the flags needs.
+    pub unlocked: bool,
 }
 
 /// Work the runtime carries out on the UI's behalf.
@@ -544,6 +681,44 @@ pub enum Effect {
     /// Read what the boot control holds of the slots, telling it with
     /// [`App::set_boot_slots`].
     ReadSlots,
+    /// Read the vbmeta flags of the slot, telling them with [`App::set_avb`].
+    ReadAvb,
+    /// Read what KernelSU and the phone say, telling it with
+    /// [`App::set_kernel_su`].
+    ReadKernelSu,
+    /// Write the KMI named into the current slot's boot image, telling how
+    /// it goes with [`App::kernel_su_started`], [`App::kernel_su_progress`]
+    /// and [`App::kernel_su_ended`].
+    InstallKernelSu { kmi: String, module: Option<String> },
+    /// Download the latest KernelSU release and write its KMI into the
+    /// current slot.
+    InstallKernelSuLatest { kmi: String, module: Option<String> },
+    /// Write back the boot image KernelSU replaced, telling how it goes as
+    /// an install does.
+    RestoreKernelSu,
+    /// Read what Magisk and the phone say, telling it with
+    /// [`App::set_magisk`].
+    ReadMagisk,
+    /// Write Magisk into the current slot's boot image, telling how it goes
+    /// with [`App::magisk_started`], [`App::magisk_progress`] and
+    /// [`App::magisk_ended`].
+    InstallMagisk,
+    /// Write back the boot image Magisk replaced, telling how it goes as an
+    /// install does.
+    RestoreMagisk,
+    /// Read the modules the phone's own system loads, telling them with
+    /// [`App::set_modules`].
+    ReadModules,
+    /// Switch the module in this folder on or off.
+    ModuleSwitch { id: String, on: bool },
+    /// Mark the module in this folder to go at the next start, or keep it.
+    ModuleRemove { id: String, on: bool },
+    /// Install the zip at this path through the phone's root manager,
+    /// telling how it went with [`App::report`].
+    ModuleInstall { path: String },
+    /// Write the vbmeta flags of both slots, telling how it went with
+    /// [`App::avb_changed`].
+    SetAvb { verity: bool, verification: bool },
     /// Have the bootloader start this slot next, telling how it went with
     /// [`App::slot_switched`].
     SetSlot(Slot),
@@ -568,6 +743,9 @@ pub enum Effect {
     /// List the folder at this path from the top of a place, to choose a
     /// file to install in, telling what it holds with [`App::set_place`].
     ReadPlace(Place, String),
+    /// List the folder at this path from the top of a place, to choose a
+    /// `kernelsu.ko` in, telling what it holds with [`App::set_ko_place`].
+    ReadKoPlace(Place, String),
     /// Open the data partition as far as it opens with nothing a user
     /// knows, telling what waits with [`App::data_waiting`] or why it did
     /// not open with [`App::data_failed`].
@@ -686,6 +864,8 @@ pub enum Effect {
     /// Turn the WLAN on or off; how it stands comes back with
     /// [`App::set_wlan`].
     Wlan(bool),
+    /// Light the torch or put it out.
+    Torch(bool),
     ScanWlan,
     /// Join a network, one that was `hidden` from the scans as it was
     /// joined before among them; once it is joined, what it was joined
@@ -728,6 +908,10 @@ enum Drag {
     /// threshold, lifting goes back.
     Edge { start: f32, from_left: bool, armed: bool, x: f32, cy: f32 },
     Slider(Slider, Rect),
+    /// Pulling the quick panel down from the top edge, or pushing it up.
+    Shade { start: f32, from: f32 },
+    /// Dragging the brightness track of the quick panel.
+    ShadeSlider { track: Rect },
     Confirm { which: Confirm, track: Rect, grab: f32 },
     /// Scrolling a terminal's screen back through what the shell wrote, or
     /// the editor's text, `carry` being the part of a row not yet scrolled.
@@ -824,6 +1008,13 @@ enum Press {
 }
 
 const TOAST_MS: u64 = 2000;
+/// How long the always-on screen stays after a touch on the dark panel, and
+/// how brightly the panel is lit for it.
+const AOD_MS: u64 = 5000;
+/// How long the content takes to go dark before the always-on screen
+/// stands in its place.
+const AOD_DARKEN_MS: u64 = 365;
+const AOD_LIGHT: f32 = 0.05;
 /// How long a text field's cursor shows and then hides, as the stock
 /// fields blink it.
 const BLINK_MS: u64 = 500;
@@ -1268,6 +1459,10 @@ pub struct App {
     /// The keys are working the pages: the control they are on is lit. A
     /// touch puts the light out, and a volume key brings it back.
     keys: bool,
+    /// The pages started on the decrypt page: once it opens the data
+    /// partition with nothing to ask, they go on to the home page by
+    /// themselves, so a phone without a screen lock never stops there.
+    started_on_decrypt: bool,
     /// The button held down, and what holding it does.
     button: Option<(Key, Press)>,
     /// The first of the power key and volume down gone down, waiting for
@@ -1280,6 +1475,10 @@ pub struct App {
     /// A swipe-to-confirm control whose knob the power key moved, to draw
     /// again with the page.
     knob: Option<(Confirm, Rect)>,
+    /// How far the quick panel is pulled down, 0 closed to 1 shown, and
+    /// the touches on it as last drawn.
+    shade: f32,
+    shade_hits: Vec<Hit>,
     /// The slider lit takes the volume keys, until the power key lets it
     /// go.
     adjusting: bool,
@@ -1376,6 +1575,15 @@ pub struct App {
     /// off, under the backlight held then, and comes up as the panel lights.
     curtain: Fade,
     darkening: Option<f32>,
+    /// The always-on screen a touch on the dark panel brought up, since
+    /// when.
+    aod: Option<u64>,
+    /// A finger on the dark panel, where it came down and when, while it
+    /// may still become a tap.
+    dark_touch: Option<(Tap, u64)>,
+    /// The last tap completed on the dark panel or the always-on screen,
+    /// for the double tap that lights the panel.
+    dark_last_tap: Option<(Tap, u64)>,
     /// The charging screen, from when a cable goes in until it has gone,
     /// with the level and what the charger does drawn for it, and the
     /// screen it is drawn on while it comes or goes over the page.
@@ -1442,10 +1650,13 @@ impl App {
             // The touchscreen may run from the partitions fastboot leaves
             // out, so its page starts worked with the keys.
             keys: start == Screen::Fastboot,
+            started_on_decrypt: start == Screen::Decrypt,
             button: None,
             chord: None,
             seek: None,
             knob: None,
+            shade: 0.0,
+            shade_hits: Vec::new(),
             adjusting: false,
             height: 0.0,
             drawn: Vec::new(),
@@ -1483,6 +1694,9 @@ impl App {
             bright: full_brightness(),
             curtain: Fade::shown(BRIGHTEN, DARKEN),
             darkening: None,
+            aod: None,
+            dark_touch: None,
+            dark_last_tap: None,
             charging: None,
             charge_art: None,
             charge_canvas: None,
@@ -1582,12 +1796,79 @@ impl App {
         self.corners = radius;
     }
 
+    /// Lay the pages out again for a screen of another size, so that the
+    /// same page shows on both the phone's own screen and, on a phone that
+    /// folds, its cover.
+    pub fn resize(&mut self, w: u32, h: u32, px_per_dp: f32) {
+        if (self.w, self.h, self.px_per_dp) == (w, h, px_per_dp) {
+            return;
+        }
+        self.w = w;
+        self.h = h;
+        self.px_per_dp = px_per_dp;
+        self.frame = None;
+        self.spots = None;
+        self.shown = None;
+        self.layer = None;
+        self.backdrop = None;
+        self.row_art = None;
+        self.charge_canvas = None;
+        self.titles = None;
+        self.search_words = None;
+        self.chip = None;
+        self.button_chip = None;
+        self.turn = None;
+        self.drawn.clear();
+        self.spare.clear();
+        self.stale.clear();
+        self.cols = 0;
+        self.dirty = true;
+    }
+
     pub fn theme(&self) -> Theme {
-        let w = self.pane_w();
-        if self.state.dark {
-            Theme::dark(w, self.h, self.px_per_dp)
-        } else {
-            Theme::light(w, self.h, self.px_per_dp)
+        self.theme_of(self.theme_kind())
+    }
+
+    /// The theme the pages draw in now: the installed system's dark mode when
+    /// followed, daylight's when the clock says night, or the one chosen.
+    pub fn theme_kind(&self) -> crate::theme::Kind {
+        if self.state.follow_system
+            && let Some(dark) = self.state.system_dark
+        {
+            return if dark { crate::theme::Kind::Obsidian } else { crate::theme::Kind::Dawn };
+        }
+        if self.state.night_theme {
+            let hour: u32 = crate::fmt::clock(self.state.now, self.state.zone())
+                .get(..2)
+                .and_then(|hour| hour.parse().ok())
+                .unwrap_or(12);
+            return if (7..19).contains(&hour) { crate::theme::Kind::Dawn } else { crate::theme::Kind::Obsidian };
+        }
+        self.state.theme
+    }
+
+    /// `kind`'s theme at this panel's size, with the accent chosen.
+    pub fn theme_of(&self, kind: crate::theme::Kind) -> Theme {
+        let mut t = Theme::of(kind, self.pane_w(), self.h, self.px_per_dp);
+        if let Some(color) = self.state.accent.color(kind.dark()) {
+            t.pal.accent = color;
+        }
+        t
+    }
+
+    /// Tell the pages what dark mode the installed system keeps; while the
+    /// pages follow it, they take it as it changes.
+    pub fn set_system_dark(&mut self, dark: Option<bool>) {
+        if self.state.system_dark == dark {
+            return;
+        }
+        self.state.system_dark = dark;
+        if self.state.follow_system
+            && let Some(on) = dark
+            && self.state.dark != on
+        {
+            self.state.dark = on;
+            self.refresh();
         }
     }
 
@@ -1626,7 +1907,8 @@ impl App {
                 || self.morph.is_some()
                 || self.turn.is_some()
                 || self.row_press.is_some_and(|p| p.changing(now) || p.gone(now))
-                || self.glowing());
+                || self.glowing()
+                || (self.aod.is_some() && self.display_on));
         // The content going dark or coming up, and the charging screen's
         // tide, move a frame at a time while the panel is lit.
         let lit = self.panel(now).is_some();
@@ -1652,6 +1934,7 @@ impl App {
         let sidebar = self.split.as_ref().filter(|_| self.split_active()).and_then(|sp| sp.has_deadline(now));
         [
             self.toast.as_ref().map(|t| t.1),
+            self.aod.map(|at| at + AOD_MS),
             easing,
             self.idle_due(),
             held,
@@ -1751,7 +2034,11 @@ impl App {
         if self.display_on && self.charging.as_ref().is_some_and(|c| c.shown.on && now >= c.since + CHARGE_MS) {
             let c = self.charging.as_mut().expect("the charging screen shows");
             if c.dark_after {
+                // The charging screen has already shown the clock, date and
+                // battery the always-on screen would; the panel goes dark
+                // rather than showing them again.
                 self.sleep(now);
+                self.aod = None;
             } else {
                 c.shown.set(false, now);
             }
@@ -1799,6 +2086,29 @@ impl App {
                 self.scroll_rows(rows - scrolled);
             }
             self.glide = if done { None } else { Some((glide, pitch, rows)) };
+        }
+        if let Some(b) = self.bounce {
+            self.dirty = true;
+            if b.at(now).1 {
+                self.bounce = None;
+            }
+        }
+        if self.aod.is_some_and(|at| now >= at + AOD_MS) {
+            self.aod = None;
+            self.dark_last_tap = None;
+            self.dirty = true;
+        }
+        if let Some((target, spring)) = self.seek {
+            let (off, done) = spring.at(now);
+            let at = if done { target } else { (target + off).clamp(0.0, self.max_scroll()) };
+            let top = self.top_mut();
+            if top.1 != at {
+                top.1 = at;
+                self.dirty = true;
+            }
+            if done {
+                self.seek = None;
+            }
         }
         // The power key held on a swipe-to-confirm control slides its knob.
         if let Some((_, Press::Slide { which, track, at })) = self.button {

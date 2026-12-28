@@ -13,6 +13,7 @@ pub mod glow;
 pub mod icons;
 pub mod lang;
 pub mod line;
+pub mod lunar;
 pub mod motion;
 pub mod pages;
 pub mod search;

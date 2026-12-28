@@ -50,7 +50,10 @@ impl Decryptor {
     pub fn start(job: Job) -> Result<Decryptor> {
         let worker = Worker::start("decrypt", move |tell| {
             tell.tell(match job {
-                Job::Open => Ended::Opened(with_data_keys(data::open_without_credential)),
+                // The programs that hold the keys start behind the screen,
+                // so a look taken before they are there waits and looks
+                // again rather than saying the partition cannot be opened.
+                Job::Open => Ended::Opened(again_while_starting(|| with_data_keys(data::open_without_credential))),
                 Job::Unlock { closed, user, credential } => Ended::Unlocked { user, still: unlock(&closed, user, &credential) },
             });
         })?;
@@ -68,20 +71,64 @@ impl Decryptor {
     }
 }
 
+/// What the phone holds where the key service is reached, said beside why
+/// it was not: which programs of the service directories run, and where
+/// their own programs are.
+fn key_diagnostics() -> String {
+    let running = |name: &str| {
+        std::fs::read_dir("/proc").ok().into_iter().flatten().flatten().any(|entry| {
+            entry.file_name().to_string_lossy().bytes().all(|byte| byte.is_ascii_digit())
+                && std::fs::read(entry.path().join("cmdline")).is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains(name))
+        })
+    };
+    let at = |path: &str| if Path::new(path).is_file() { "there" } else { "missing" };
+    format!(
+        "\n[binder={} servicemanager={} hwservicemanager={} keymint={} servicemanager_bin={} keymint_bin={}]",
+        if Path::new("/dev/binder").exists() { "there" } else { "missing" },
+        if running("servicemanager") { "running" } else { "not running" },
+        if running("hwservicemanager") { "running" } else { "not running" },
+        if running("keymint") { "running" } else { "not running" },
+        at("/mnt/system/bin/servicemanager"),
+        at("/vendor/bin/hw/android.hardware.security.keymint-service-qti"),
+    )
+}
+
+/// Do `work`, and where it ended because the key service was not running
+/// yet, do it again for a while.
+fn again_while_starting<T>(work: impl Fn() -> Result<T, String>) -> Result<T, String> {
+    let mut waited = 0;
+    loop {
+        match work() {
+            Err(why) if why.contains("is not running") && waited < 20 => {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                waited += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Do `work` with the phone's key service, reached afresh for it; give back
+/// what the secure hardware refused as such, or say why it failed in words
+/// for the page, with what the phone holds where the service is reached.
+pub fn with_key_service<T>(work: impl FnOnce(&KeyMint) -> Result<T>) -> Result<T, NotOpened> {
+    let done = (|| {
+        let binder = Binder::open()?;
+        let service = KeyMint::open(&binder)?;
+        work(&service)
+    })();
+    done.map_err(|e| match Refused::told_by(&e) {
+        Some(how) => NotOpened::Refused { how, at: boottime_ms() },
+        None => NotOpened::Failed(format!("{e:#}{}", key_diagnostics())),
+    })
+}
+
 /// Open the own files of `user` with `credential`, what they entered at
 /// their screen lock, with the phone's key service reached afresh for it;
 /// give the users of `closed` whose own files are still closed, or why
 /// those of `user` did not open.
 fn unlock(closed: &[Closed], user: u32, credential: &[u8]) -> Result<Vec<Closed>, NotOpened> {
-    let done = (|| {
-        let binder = Binder::open()?;
-        let service = KeyMint::open(&binder)?;
-        data::unlock(&service, closed, user, credential)
-    })();
-    done.map_err(|e| match Refused::told_by(&e) {
-        Some(how) => NotOpened::Refused { how, at: boottime_ms() },
-        None => NotOpened::Failed(format!("{e:#}")),
-    })
+    with_key_service(|service| data::unlock(service, closed, user, credential))
 }
 
 /// Milliseconds on the clock that goes on while the phone sleeps, as the
@@ -143,5 +190,5 @@ pub fn with_data_keys<T>(work: impl FnOnce(Option<&KeyMint>) -> Result<T>) -> Re
         let service = KeyMint::open(&binder)?;
         work(Some(&service))
     })();
-    done.map_err(|e| format!("{e:#}"))
+    done.map_err(|e| format!("{e:#}{}", key_diagnostics()))
 }

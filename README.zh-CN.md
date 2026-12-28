@@ -6,6 +6,10 @@
 
 Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 
+> **定制说明（madrid，OS4.0.37.0.XEOCNXM）**
+>
+> 本仓库基于 [Skyward](https://github.com/kirklin/skyward)，已同步至 **0.6.1**，并合并了 [Kinaxie/skyward](https://github.com/Kinaxie/skyward) 的 Root 管理，适配小米 18 Pro Max（madrid）。相对上游修改了界面、下拉快捷面板、主题、系统读数、Root 检测、编译信息和副屏状态显示，并加入槽位切换保护；文件多选等能力采用上游新版实现。完整列表见 [CHANGELOG.md](CHANGELOG.md)。编译：酷安众泰集团门卫大爷。许可证为 AGPL-3.0-or-later（与上游 0.6.1 一致），仓库不包含原厂固件。
+
 <p align="center">
   <img src="assets/home.png" width="30%" alt="首页">
   <img src="assets/settings-dark.png" width="30%" alt="深色模式下的设置">
@@ -105,18 +109,32 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 | 🚧 小米 14 Pro | `shennong` | OS3.0.309.0.WNBCNXM（Android 16） |
 | 🚧 小米 14 Ultra | `aurora` | OS3.0.308.0.WNACNXM（Android 16） |
 | 🚧 小米 15 | `dada` | OS4.0.4.0.XOCCNXM（Android 17） |
-| 🚧 小米 15 Ultra | `xuanyuan` | OS3.0.314.0.WOACNXM（Android 16） |
+| 🚧 小米 15 Pro | `haotian` | OS4.0.4.0.XOBCNXM（Android 17） |
+| 🚧 小米 15 Ultra | `xuanyuan` | OS4.0.4.0.XOACNXM（Android 17） |
 | 🚧 小米 17 | `pudding` | OS4.0.4.0.XPCCNXM（Android 17） |
 | 🚧 小米 17 Pro | `pandora` | OS4.0.4.0.XBLCNXM（Android 17） |
 | 🚧 小米 17 Pro Max | `popsicle` | OS4.0.4.0.XPBCNXM（Android 17） |
-| 🚧 小米 17 Max | `byron` | OS3.0.310.0.WAFCNXM（Android 16） |
+| 🚧 小米 17 Max | `byron` | OS4.0.4.0.XAFCNXM（Android 17） |
 | 🚧 REDMI K80 | `zorn` | OS3.0.309.0.WOKCNXM（Android 16） |
-| 🚧 REDMI K80 Pro | `miro` | OS3.0.305.0.WOMCNXM（Android 16） |
-| 🚧 REDMI K90 | `annibale` | OS3.0.307.0.WPKCNXM（Android 16） |
+| 🚧 REDMI K80 Pro | `miro` | OS4.0.3.0.XOMCNXM（Android 17） |
+| 🚧 REDMI K90 | `annibale` | OS4.0.6.0.XPKCNXM（Android 17） |
 | 🚧 REDMI K90 Pro Max | `myron` | OS4.0.4.0.XPMCNXM（Android 17） |
-| 🚧 REDMI K90 Ultra | `warsaw` | OS3.0.309.0.WHPCNXM（Android 16） |
+| 🚧 REDMI K90 Ultra | `warsaw` | OS4.0.8.0.XHPCNXM（Android 17） |
 | 🚧 REDMI K100 Pro | `athens` | OS4.0.4.0.XPICNXM（Android 17） |
 | 🚧 REDMI K100 Pro Max | `songyuan` | OS4.0.4.0.XGNCNXM（Android 17） |
+| 🚧 小米 12S Pro | `unicorn` | OS3.0.4.0.VLECNXM（Android 15） |
+| 🚧 REDMI K50 Ultra | `diting` | OS3.0.2.0.VLFCNXM（Android 15） |
+| 🚧 REDMI K60 | `mondrian` | OS3.0.8.0.VMNCNXM（Android 15） |
+| 🚧 REDMI K70 | `vermeer` | OS3.0.307.0.WNKCNXM（Android 16） |
+| 🚧 REDMI K70 Pro | `manet` | OS3.0.307.0.WNMCNXM（Android 16） |
+| 🚧 REDMI Turbo 4 Pro | `onyx` | OS4.0.4.0.XOLCNXM（Android 17） |
+| 🚧 小米平板 6S Pro 12.4 | `sheng` | OS3.0.303.0.WNXCNXM（Android 16） |
+| 🚧 小米平板 7 Pro | `muyu` | OS4.0.3.0.XOYCNXM（Android 17） |
+| 🚧 小米平板 8 Pro | `piano` | OS4.0.6.0.XPYCNXM（Android 17） |
+| 🚧 小米 MIX Flip 2 | `bixi` | OS4.0.0.11.XOHCNXM（Android 17） |
+| 🚧 小米 MIX Flip | `ruyi` | OS3.0.305.0.WNIMIXM（Android 16） |
+
+`bixi` 和 `ruyi` 是折叠屏，配置里用 `[display] cover_display = true` 标记了外屏；合盖后页面切到外屏，开盖切回内屏。
 
 ## 安装 Skyward
 
@@ -185,6 +203,18 @@ target/release/skyward-pack recovery \
   --mono-license resources/fonts/KirkMono-OFL.txt \
   --out target/skyward-nezha.img
 ```
+
+### 在 madrid 上构建
+
+madrid 的 recovery 位于 `vendor_boot` 镜像中，没有单独的 recovery 分区，因此要用对应系统版本的原厂 `vendor_boot.img` 作为基础。从 madrid 的 OS4.0.37.0.XEOCNXM 完整包中取出 `vendor_boot.img`，并在完成上面的 `skyward` 与 `system-init` 构建后运行：
+
+```sh
+python scripts/build-madrid.py --stock vendor_boot.img
+```
+
+脚本需要 Python 3 和 `lz4` 包（`pip install lz4`）。它把构建好的 `skyward`、`system-init`、`devices/madrid.toml`、MiSans 与 KirkMono 字体及 recovery 辅助程序写入原厂 vendor_boot 的 recovery ramdisk，重建 AVB footer，输出 `target/skyward-madrid.img`。本仓库不包含原厂固件。
+
+如果想让“关于”页显示自己的编译人员和编译时间，构建 `skyward` 时设置环境变量 `SKYWARD_BUILD_BY` 和 `SKYWARD_BUILD_TIME`。
 
 测试和代码检查在电脑上运行；只在手机上运行的代码按照手机目标检查：
 

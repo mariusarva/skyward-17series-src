@@ -1,12 +1,11 @@
 use crate::app::{
-    BackupRefusal, Data, EraseStop, FileKind, FileRow, Held, ItemEnd, MountFailure, Part, PartKind, PartStop, Place, Source, TermEnd, BACKUP_PARTS,
-    TIME_ZONES,
+    BACKUP_PARTS, BackupRefusal, Data, EraseStop, FileKind, FileRow, Held, ItemEnd, MountFailure, Part, PartKind, PartStop, Place, SortKey, Source, TIME_ZONES, TermEnd,
 };
 use crate::lang::{Lang, Text};
 use crate::texts;
-use jiff::civil::DateTime;
 pub use jiff::tz::TimeZone;
 use jiff::Timestamp;
+use jiff::civil::{DateTime, Weekday};
 use skyward_info::{Battery, Charge, Cpu, PatchLevel, Storage};
 use skyward_install::ota::Trouble;
 use skyward_install::{Candidate as FlashCandidate, Failure, ImageKind, Place as FlashPlace, Ramdisk, Refusal, Target as FlashTarget};
@@ -1215,6 +1214,110 @@ pub fn screenshot_name(unix_ms: i64, zone: &TimeZone) -> String {
 
 /// What the terminal is told while a command it runs holds it.
 pub const TERMINAL_BUSY: Text = texts::terminal::BUSY;
+
+
+/// What the decrypt page says when the key service turned a credential
+/// down: the two refusals a user can act on in their own words, and any
+/// other fault as the key service put it.
+pub fn unlock_refusal(l: Lang, why: &str) -> String {
+    if why.contains("does not recognise that credential") || why.contains("incorrect credential") {
+        return l.pick(texts::local::UNLOCK_INCORRECT).to_string();
+    }
+    if why.contains("holding off further tries") || why.contains("holds off further tries") {
+        let seconds = why
+            .split("another ")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .filter(|n| n.chars().all(|c| c.is_ascii_digit()));
+        return match seconds {
+            Some(seconds) => texts::local::unlock_wait(l, seconds),
+            None => l.pick(texts::local::UNLOCK_WAIT_ANY).to_string(),
+        };
+    }
+    why.to_string()
+}
+
+/// The clock as the pages tell it: in twelve hours when asked, without
+/// the half of the day beside it.
+pub fn clock_shown(clock: &str, hour12: bool) -> String {
+    if !hour12 {
+        return clock.to_string();
+    }
+    let Some((hour, minute)) = clock.split_once(':') else { return clock.to_string() };
+    let Ok(h) = hour.parse::<u32>() else { return clock.to_string() };
+    format!("{}:{minute}", match h % 12 { 0 => 12, n => n })
+}
+
+/// The half of the day a clock told in twelve hours stands in.
+pub fn period(clock: &str, l: Lang) -> &'static str {
+    let hour = clock.split_once(':').and_then(|(h, _)| h.parse::<u32>().ok()).unwrap_or(0);
+    match hour < 12 {
+        true => l.pick(texts::local::AM),
+        false => l.pick(texts::local::PM),
+    }
+}
+
+/// The name of a clock's format, twelve hours or twenty-four.
+pub fn hour12_name(l: Lang, on: bool) -> &'static str {
+    match on {
+        true => l.pick(texts::local::HOUR12),
+        false => l.pick(texts::local::HOUR24),
+    }
+}
+
+/// What the file sort page calls the order `key` puts the files in.
+pub fn sort_name(l: Lang, key: SortKey) -> &'static str {
+    match key {
+        SortKey::AsListed => l.pick(texts::local::SORT_AS_LISTED),
+        SortKey::Name => l.pick(texts::local::SORT_NAME),
+        SortKey::Size => l.pick(texts::local::SORT_SIZE),
+        SortKey::Modified => l.pick(texts::local::SORT_MODIFIED),
+        SortKey::Kind => l.pick(texts::local::SORT_KIND),
+    }
+}
+
+/// The name of a date the charging screen can show, by its place in
+/// [`crate::app::AOD_DATES`].
+pub fn aod_date_name(l: Lang, at: usize) -> &'static str {
+    match at {
+        1 => l.pick(texts::local::DATE_WHOLE),
+        2 => l.pick(texts::local::DATE_NONE),
+        _ => l.pick(texts::local::DATE_LUNAR),
+    }
+}
+
+/// The date at a Unix time in the zone at `zone`, as the charging screen
+/// shows it, by its place in [`crate::app::AOD_DATES`].
+pub fn aod_date(l: Lang, unix: i64, zone: usize, at: usize) -> String {
+    if at == 2 {
+        return String::new();
+    }
+    let d = local(unix, rules(zone));
+    let weekday = match d.weekday() {
+        Weekday::Monday => l.pick(texts::local::WEEKDAY_MON),
+        Weekday::Tuesday => l.pick(texts::local::WEEKDAY_TUE),
+        Weekday::Wednesday => l.pick(texts::local::WEEKDAY_WED),
+        Weekday::Thursday => l.pick(texts::local::WEEKDAY_THU),
+        Weekday::Friday => l.pick(texts::local::WEEKDAY_FRI),
+        Weekday::Saturday => l.pick(texts::local::WEEKDAY_SAT),
+        Weekday::Sunday => l.pick(texts::local::WEEKDAY_SUN),
+    };
+    let (year, month, day_of_month) = (d.year(), d.month(), d.day());
+    let date = if at == 1 {
+        day(l, year.into(), month.into(), day_of_month.into())
+    } else {
+        texts::local::month_day(l, l.pick(MONTHS[(month - 1) as usize]), day_of_month)
+    };
+    let lunar = if at == 0 && matches!(l, Lang::Hans | Lang::Hant) {
+        crate::lunar::text(year.into(), month as u32, day_of_month as u32, l == Lang::Hant)
+    } else {
+        None
+    };
+    match lunar {
+        Some(lunar) => format!("{date} {weekday} {lunar}"),
+        None => format!("{date} {weekday}"),
+    }
+}
 
 #[cfg(test)]
 mod tests {

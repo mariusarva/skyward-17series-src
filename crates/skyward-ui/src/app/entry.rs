@@ -159,6 +159,7 @@ mod tests {
     fn renaming_takes_the_name_typed() {
         let (f, i) = (fonts(), info());
         let mut app = in_sdcard(&f, &i);
+        app.state.vibrate = false;
         hold_entry(&mut app, &f, &i, 1);
         tap(&mut app, &f, &i, Action::RenameEntry);
         assert_eq!(app.screen(), Screen::Rename);
@@ -424,6 +425,7 @@ mod tests {
     fn a_name_the_folder_cannot_take_is_turned_down_before_renaming() {
         let (f, i) = (fonts(), info());
         let mut app = in_sdcard(&f, &i);
+        app.state.vibrate = false;
         hold_entry(&mut app, &f, &i, 1);
         tap(&mut app, &f, &i, Action::RenameEntry);
         let refused =

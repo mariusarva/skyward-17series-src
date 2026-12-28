@@ -13,6 +13,7 @@ libc = { workspace = true }
 prost = "0.14.4"
 rsproperties = { version = "0.6.0", features = ["builder"] }
 skyward-block = { path = "../skyward-block" }
+skyward-bootimg = { path = "../skyward-bootimg" }
 skyward-config = { path = "../skyward-config" }
 skyward-sys = { path = "../skyward-sys" }
 skyward-vab = { path = "../skyward-vab" }

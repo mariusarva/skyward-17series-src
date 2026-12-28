@@ -10,6 +10,9 @@ pub(super) fn sidebar_section(screen: Screen, of_restore: bool) -> Option<Screen
         Screen::Update => Some(Screen::Update),
         Screen::Slot => Some(Screen::Slot),
         Screen::Systems => Some(Screen::Systems),
+        // the themes are chosen from the settings page
+        Screen::Theme => Some(Screen::Settings),
+  Screen::Wallpaper => Some(Screen::Theme),
         Screen::Wlan | Screen::WlanPassword | Screen::WlanNetwork | Screen::WlanAdd => Some(Screen::Wlan),
         Screen::Install | Screen::Choose(_) | Screen::Installing => Some(Screen::Install),
         Screen::Backup => Some(Screen::Backup),
@@ -20,6 +23,7 @@ pub(super) fn sidebar_section(screen: Screen, of_restore: bool) -> Option<Screen
         Screen::Wipe | Screen::FactoryReset | Screen::Erase => Some(Screen::Wipe),
         Screen::Advanced
         | Screen::Files
+        | Screen::DeleteEntries
         | Screen::FileInfo
         | Screen::Permissions
         | Screen::Editor
@@ -29,18 +33,32 @@ pub(super) fn sidebar_section(screen: Screen, of_restore: bool) -> Option<Screen
         | Screen::NewFile
         | Screen::Clash
         | Screen::FileJob
-        | Screen::DeleteEntries
         | Screen::Terminal
         | Screen::Relabel
         | Screen::Filesystems
         | Screen::Filesystem
         | Screen::PartWork
+        | Screen::ChooseKo(_)
+        | Screen::FileSearch
+        | Screen::FileSort
+        | Screen::Avb
+        | Screen::Root
+        | Screen::KernelSu
+        | Screen::KernelSuKmi
+        | Screen::KernelSuModule
+        | Screen::Magisk
+        | Screen::Modules
+        | Screen::ModuleInfo
+        | Screen::Output
+        | Screen::Places
         | Screen::Logs => Some(Screen::Advanced),
         Screen::Settings
         | Screen::ScreenOff
         | Screen::Language
         | Screen::TimeZone
         | Screen::TimeZones(_)
+        | Screen::TimeFormat
+        | Screen::AodDate
         | Screen::SkywardUpdate => Some(Screen::Settings),
         Screen::Reboot => Some(Screen::Reboot),
         Screen::Home | Screen::Search | Screen::Fastboot | Screen::CantStart | Screen::Unhandled => None,
@@ -72,14 +90,13 @@ pub(super) struct Split {
     pub(super) title: Fade,
     pub(super) bar: Fade,
     pub(super) snap: bool,
-    pub(super) titles: Option<((Cow<'static, str>, bool), Blurs, Blurs)>,
+    pub(super) titles: Option<((Cow<'static, str>, bool, usize), Blurs, Blurs)>,
     pub(super) search_words: Option<((&'static str, bool), Canvas)>,
     pub(super) row_press: Option<RowPress>,
     pub(super) row_art: Option<(Canvas, Canvas)>,
     pub(super) drag: SidebarDrag,
     pub(super) tracker: Tracker,
     pub(super) touch_sidebar: bool,
-    pub(super) charge_dither: Option<glow::Dither>,
     pub(super) turn: Option<Turn>,
     pub(super) behind: Option<Canvas>,
 }
@@ -114,7 +131,6 @@ impl Split {
             drag: SidebarDrag::Idle,
             tracker: Tracker::default(),
             touch_sidebar: false,
-            charge_dither: None,
             turn: None,
             behind: None,
         }
@@ -312,9 +328,13 @@ impl App {
         let term = self.term.as_ref();
         let sp = self.split.as_mut().expect("sidebar composed only in split view");
         let scroll = sp.scroll;
-        let key = (sp.frame.as_ref().expect("rendered above").title.clone(), dark);
+        let (title, tools) = {
+            let frame = sp.frame.as_ref().expect("rendered above");
+            (frame.title.clone(), frame.tools.len() + frame.buttons().count())
+        };
+        let key = (title, dark, tools);
         if sp.titles.as_ref().is_none_or(|(k, _, _)| *k != key) {
-            let (big, small) = (widgets::big_title(&t, f, &key.0), widgets::small_title(&t, f, &key.0, 0));
+            let (big, small) = (widgets::big_title(&t, f, &key.0), widgets::small_title(&t, f, &key.0, key.2));
             sp.titles = Some((key, Blurs::new(big), Blurs::new(small)));
         }
         if let Some(fold) = sp.frame.as_ref().and_then(|fr| fr.fold) {

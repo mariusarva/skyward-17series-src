@@ -79,6 +79,10 @@ pub struct DeviceConfig {
     pub wipe: Wipe,
     #[serde(default)]
     pub backup: Backup,
+    /// Whether the bootloader takes the vbmeta flags written here, or
+    /// checks vbmeta itself whatever they say.
+    #[serde(default)]
+    pub avb: Avb,
     /// The phone's WLAN, on phones whose driver the recovery brings up.
     #[serde(default)]
     pub wlan: Option<Wlan>,
@@ -98,8 +102,11 @@ pub struct DeviceConfig {
 pub struct Stock {
     /// The build's version, such as OS4.0.4.0.XPACNXM.
     pub version: String,
-    /// Where the package is downloaded from, over HTTPS.
-    pub package: String,
+    /// Where the package is downloaded from, over HTTPS; none where the
+    /// configuration is kept without one, and the image is built on a stock
+    /// recovery taken out by hand.
+    #[serde(default)]
+    pub package: Option<String>,
     /// The recovery partition's SHA-256, in lowercase hex.
     pub recovery: String,
 }
@@ -115,6 +122,10 @@ pub struct Wlan {
     /// what tells a platform driver it may start the chip.
     #[serde(default)]
     pub writes: Vec<Write>,
+    /// What is written when the WLAN is put away, such as the same switch
+    /// set back so the driver stops the chip.
+    #[serde(default)]
+    pub release: Vec<Write>,
     /// Files the driver asks the kernel's firmware loader for that are not
     /// where the loader looks in a recovery.
     #[serde(default)]
@@ -181,6 +192,27 @@ pub struct Firmware {
 pub struct Update {
     /// Where the questions are sent.
     pub server: String,
+}
+
+/// Whether the phone's bootloader takes the vbmeta flags a recovery writes.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Avb {
+    /// False where the bootloader checks vbmeta itself: a flag written here
+    /// leaves the phone at the bootloader instead of starting, so the flags
+    /// are only shown.
+    #[serde(default = "default_true")]
+    pub writable: bool,
+    /// False where turning the bootloader's verification off leaves the
+    /// phone at the bootloader: dm-verity may still be turned off, which is
+    /// the flag a recovery writes to install over a verified system.
+    #[serde(default = "default_true")]
+    pub verification: bool,
+}
+
+impl Default for Avb {
+    fn default() -> Self {
+        Self { writable: true, verification: true }
+    }
 }
 
 /// What a backup takes in and leaves out beyond what every Android phone
@@ -323,6 +355,9 @@ pub struct Display {
     /// sliding over another rounds its leading corners to it.
     #[serde(default)]
     pub corner_radius: u32,
+    /// The phone has a second, cover panel, as a foldable's outer screen.
+    #[serde(default, alias = "covers")]
+    pub cover_display: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -347,11 +382,46 @@ impl Default for Modules {
 /// something before a recovery can read touches from it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Touch {
+    /// The touchscreen's input device, where the one to use is not the
+    /// first direct multitouch device under /dev/input: a userspace daemon
+    /// that remaps the panel's coordinates makes a virtual one.
+    #[serde(default)]
+    pub remapped_device: Option<String>,
     /// What is written once the touchscreen's input device has appeared,
     /// each value to its file: the driver makes that device as the last
     /// step of starting the controller.
     #[serde(default)]
     pub writes: Vec<Write>,
+    /// The Xiaomi touch driver's common-data ABI, whose double-tap mode
+    /// reports KEY_WAKEUP even while coordinates are stopped.
+    #[serde(default)]
+    pub xiaomi_double_tap: Option<XiaomiDoubleTap>,
+    /// The turn the panel is held at, for a touch device whose coordinates
+    /// are reported in the panel's own frame.
+    #[serde(default)]
+    pub transform: Transform,
+}
+
+/// The turn a touch panel's coordinates need to land on the page drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum Transform {
+    #[default]
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "rotate_90_ccw")]
+    Rotate90Ccw,
+    #[serde(rename = "rotate_90_cw")]
+    Rotate90Cw,
+    #[serde(rename = "rotate_180")]
+    Rotate180,
+}
+
+/// The touch controller's common-data interface, which can be asked for a
+/// native double tap without keeping the controller reporting coordinates.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct XiaomiDoubleTap {
+    pub path: String,
+    pub touch_id: i8,
 }
 
 /// Partitions as the phone itself mounts them.
@@ -420,6 +490,12 @@ pub struct Service {
     /// names it: it keeps these alone, through its change of user.
     #[serde(default)]
     pub capabilities: Vec<String>,
+    /// The program is passed over where it is not in the partition, and
+    /// where it does not become what it says it will be, so that a phone
+    /// whose vendor keeps either of two builds of a service still starts
+    /// the one it has and the rest after it.
+    #[serde(default)]
+    pub optional: bool,
 }
 
 /// The kernel's capabilities, by the names init's capabilities lines give
@@ -548,6 +624,15 @@ impl DeviceConfig {
             let name = &firmware.partition;
             ensure!(!name.is_empty() && !name.contains('/'), "[firmware] partition: {name} is not a partition's name");
         }
+        if let Some(gesture) = &cfg.touch.xiaomi_double_tap {
+            ensure!(
+                Path::new(&gesture.path).has_root() && gesture.touch_id >= 0,
+                "[touch.xiaomi_double_tap] needs an absolute path and a nonnegative touch_id"
+            );
+        }
+        if let Some(path) = &cfg.touch.remapped_device {
+            ensure!(Path::new(path).has_root(), "[touch] remapped_device: {path} is not an absolute path");
+        }
         for name in &cfg.partitions.mounted {
             ensure!(!name.is_empty() && !name.contains('/'), "[partitions] mounted: {name} is not a partition's name");
         }
@@ -609,13 +694,14 @@ impl DeviceConfig {
             }
         }
         if let Some(stock) = &cfg.stock {
-            let name = stock.package.rsplit('/').next().unwrap_or_default();
-            ensure!(
-                stock.package.starts_with("https://") && name.ends_with(".zip") && name.contains(&stock.version) && !stock.version.is_empty(),
-                "[stock] package: {} is not an HTTPS address of the full package of {}",
-                stock.package,
-                stock.version
-            );
+            if let Some(package) = &stock.package {
+                let name = package.rsplit('/').next().unwrap_or_default();
+                ensure!(
+                    package.starts_with("https://") && name.ends_with(".zip") && name.contains(&stock.version) && !stock.version.is_empty(),
+                    "[stock] package: {package} is not an HTTPS address of the full package of {}",
+                    stock.version
+                );
+            }
             ensure!(
                 stock.recovery.len() == 64 && stock.recovery.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
                 "[stock] recovery: {} is not a SHA-256 in lowercase hex",
@@ -649,6 +735,29 @@ impl DeviceConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_device_configuration_parses() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../devices");
+        let mut paths: Vec<_> = std::fs::read_dir(&dir)
+            .expect("the devices folder")
+            .map(|e| e.expect("a device configuration").path())
+            .filter(|p| p.extension().is_some_and(|e| e == "toml"))
+            .collect();
+        paths.sort();
+        let mut covers = Vec::new();
+        for path in paths {
+            let text = std::fs::read_to_string(&path).expect("read a device configuration");
+            let cfg = DeviceConfig::parse(&text).unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
+            if cfg.display.cover_display {
+                covers.push(cfg.device.codename);
+            }
+        }
+        for codename in ["bixi", "ruyi"] {
+            assert!(covers.iter().any(|c| c == codename), "{codename} is not marked with a cover display");
+        }
+        assert!(!covers.iter().any(|c| c == "dada"), "a phone without a cover display is marked with one");
+    }
 
     #[test]
     fn the_commands_sit_beside_the_recovery_service_binary() {
@@ -869,17 +978,21 @@ mod tests {
             (include_str!("../../../devices/shennong.toml"), "OS3.0.309.0.WNBCNXM"),
             (include_str!("../../../devices/aurora.toml"), "OS3.0.308.0.WNACNXM"),
             (include_str!("../../../devices/dada.toml"), "OS4.0.4.0.XOCCNXM"),
-            (include_str!("../../../devices/haotian.toml"), "OS3.0.309.0.WOBCNXM"),
-            (include_str!("../../../devices/xuanyuan.toml"), "OS3.0.314.0.WOACNXM"),
-            (include_str!("../../../devices/byron.toml"), "OS3.0.310.0.WAFCNXM"),
+            (include_str!("../../../devices/haotian.toml"), "OS4.0.4.0.XOBCNXM"),
+            (include_str!("../../../devices/xuanyuan.toml"), "OS4.0.4.0.XOACNXM"),
+            (include_str!("../../../devices/byron.toml"), "OS4.0.4.0.XAFCNXM"),
             (include_str!("../../../devices/zorn.toml"), "OS3.0.309.0.WOKCNXM"),
-            (include_str!("../../../devices/miro.toml"), "OS3.0.305.0.WOMCNXM"),
-            (include_str!("../../../devices/annibale.toml"), "OS3.0.307.0.WPKCNXM"),
-            (include_str!("../../../devices/warsaw.toml"), "OS3.0.309.0.WHPCNXM"),
+            (include_str!("../../../devices/miro.toml"), "OS4.0.3.0.XOMCNXM"),
+            (include_str!("../../../devices/annibale.toml"), "OS4.0.6.0.XPKCNXM"),
+            (include_str!("../../../devices/warsaw.toml"), "OS4.0.8.0.XHPCNXM"),
+            (include_str!("../../../devices/onyx.toml"), "OS4.0.4.0.XOLCNXM"),
+            (include_str!("../../../devices/mondrian.toml"), "OS3.0.8.0.VMNCNXM"),
+            (include_str!("../../../devices/manet.toml"), "OS3.0.307.0.WNMCNXM"),
         ] {
             let stock = DeviceConfig::parse(text).unwrap().stock.expect("a stock build to build on");
             assert_eq!(stock.version, version);
-            assert!(stock.package.ends_with(".zip") && stock.package.contains(&format!("/{version}/")), "{}", stock.package);
+            let package = stock.package.as_deref().expect("a full update package to take the recovery out of");
+            assert!(package.ends_with(".zip") && package.contains(&format!("/{version}/")), "{package}");
         }
     }
 
@@ -973,6 +1086,7 @@ mod tests {
         let wlan = cfg.wlan.expect("the 13 Ultra's WLAN is described");
         assert_eq!(wlan.modules, ["qca_cld3_kiwi_v2"]);
         assert_eq!(wlan.writes, [Write { path: "/sys/kernel/cnss/fs_ready".into(), value: "1".into() }]);
+        assert_eq!(wlan.release, [Write { path: "/sys/kernel/cnss/fs_ready".into(), value: "0".into() }]);
         assert_eq!(wlan.firmware[0].partition, None);
         assert_eq!(wlan.firmware[1].partition.as_deref(), Some("persist"));
         assert_eq!(wlan.firmware[1].path, "kiwi_v2/wlan_mac.bin");
@@ -989,6 +1103,7 @@ mod tests {
         let wlan = cfg.wlan.expect("the 17 Ultra's WLAN is described");
         assert_eq!(wlan.modules, ["rfkill", "qca_cld3_peach_v2"]);
         assert_eq!(wlan.writes, [Write { path: "/sys/kernel/cnss/fs_ready".into(), value: "1".into() }]);
+        assert_eq!(wlan.release, [Write { path: "/sys/kernel/cnss/fs_ready".into(), value: "0".into() }]);
         assert!(wlan.firmware.is_empty(), "the vendor's own links reach its settings and persist's MAC address");
         assert_eq!(wlan.libraries, ["/system/lib64", "/vendor/lib64"], "the recovery's own libraries come first");
         assert_eq!(wlan.probe, "http://connect.rom.miui.com/generate_204", "as the stock system asks it");
@@ -1017,6 +1132,13 @@ mod tests {
         let file = |file: &str| with(file).unwrap().wlan.unwrap().firmware.remove(0);
         assert!(!file("{ name = \"wlan/a.ini\", path = \"/vendor/etc/a.ini\" }").optional, "a phone has each file unless it is said it may not");
         assert!(file("{ name = \"wlan/mac.bin\", partition = \"persist\", path = \"kiwi/mac.bin\", optional = true }").optional);
+    }
+
+    #[test]
+    fn byron_takes_the_verity_flag_but_not_the_verification_flag() {
+        let cfg = DeviceConfig::parse(include_str!("../../../devices/byron.toml")).unwrap();
+        assert!(cfg.avb.writable);
+        assert!(!cfg.avb.verification, "the bootloader checks the boot image itself");
     }
 
     #[test]

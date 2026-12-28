@@ -15,3 +15,8 @@ NOTES.md
 TODO.md
 *.draft.md
 notes/
+
+build.sh
+
+/out/
+/work/

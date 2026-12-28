@@ -1,0 +1,246 @@
+# Xiaomi 18 Pro Max (madrid) — DRAFT, NOT TESTED.
+#
+# BLOCKER, read this first: the full update package of OS4.0.31.0.XEOCNXM
+# (madrid-ota_full-…-17.0-f68143ee30.zip, 11.61 GB) carries 67 partitions
+# and none of them is a recovery partition. The ones a recovery would have
+# lived in are vendor_boot (128 MB) and boot (96 MB), so this phone keeps
+# its recovery in a ramdisk rather than in a partition of its own.
+#
+# Taken apart, that vendor_boot is header version 4: 128 MB, page 4096,
+# a 76,155,248-byte vendor ramdisk made of LZ4 legacy frames, a ramdisk
+# table of 3 entries of 108 bytes each, a 2,148,948-byte dtb and 311 bytes
+# of bootconfig (androidboot.hardware=qcom, and no androidboot.slot_suffix,
+# so the slot suffix is not in here either). The first frame decodes to a
+# 52.7 MB platform ramdisk of 449 entries — first_stage_ramdisk/fstab.qcom
+# and lib/modules/*.ko, and lib/modules/modules.load.recovery, but no
+# adbd and no system/bin — so the fragment that carries the recovery
+# itself is one of the other two.
+#
+# It is the second: ramdisk offset 22,411,751, 29,987,841 bytes compressed,
+# 53,385,216 bytes as cpio, 1,033 entries, table type RECOVERY — and it
+# carries init, sepolicy, system/bin/adbd, 229 programs under system/bin and
+# system/bin/recovery, which
+# system/etc/init/hw/init.rc starts as `service recovery` with the socket
+# recovery, the seclabel u:r:recovery:s0 and user root. The other two are
+# PLATFORM (offset 0, 21.37 MB, first_stage_ramdisk and lib/modules) and a
+# 16K module ramdisk (offset 52,399,592, 22.66 MB, table type NONE). The
+# table sits at 78,311,424, the dtb at 76,161,024 and the bootconfig at
+# 78,315,520, which is 311 bytes and parses.
+#
+# Skyward installs by writing the recovery partition, and this file's
+# [stock] table — like every other device's — names the recovery partition
+# inside the update package. There is no such partition here, so no value
+# of [stock] can make `skyward-pack recovery` produce something flashable
+# on this phone. Supporting madrid means giving the packer a second install
+# path that rebuilds vendor_boot (or boot) with Skyward's ramdisk in place
+# of the stock recovery ramdisk, which the project does not do today. This
+# configuration is kept for whoever adds that path.
+#
+# Nothing below is verified against the phone or its stock firmware. Only
+# [device] is filled in; every other table is commented out because
+# DeviceConfig deserialises all of them with #[serde(default)] and a wrong
+# value there builds an image that fails on the phone instead of in the
+# build. Fill each one from the phone's own partitions before building:
+#
+#   skyward-pack stock    --config devices/madrid.toml --out stock/recovery.img
+#   skyward-pack described --config devices/madrid.toml --out described/
+#
+# The second command pulls the init scripts, service descriptions, accounts
+# and build properties out of the stock full update package, which is where
+# the values under [display], [modules], [[owners]] and [[service]] are read
+# from. Compare every section against devices/popsicle.toml, the 17 Pro Max,
+# which is the closest supported phone.
+
+[device]
+codename = "madrid"
+brand = "Xiaomi"
+model = "Xiaomi 18 Pro Max"
+ab = true
+# The phone reports ro.soc.model SM8975 and exposes no marketing name in
+# any property read here; take the three forms from the phone's settings
+# page. Reported elsewhere as Snapdragon 8 Elite Extreme Gen 6.
+soc = { hans = "骁龙 8 Elite Extreme Gen 6", hant = "驍龍 8 Elite Extreme Gen 6", en = "Snapdragon 8 Elite Extreme Gen 6" }
+os_version_prop = "ro.mi.os.version.incremental"
+
+# Read off the phone: wm size 1208x2624, wm density 480. The odm
+# partition's build.prop carries the same in persist.sys.miui_resolution.
+[display]
+width = 1208
+height = 2624
+density = 480
+
+# Neither the phone's recovery list (443 modules) nor its normal one (151)
+# names a touchscreen driver, and the vendor_boot ramdisk carries none. The
+# two chips on its SPI bus are goodix,gt9926 at spi19.0 and goodix,gt9615 at
+# spi20.0, and /vendor_dlkm/lib/modules carries goodix_core.ko and
+# goodix_core_9926.ko, which those lists leave out. With nothing loaded
+# neither binds, /sys/class/touch never appears and no touch panel comes up;
+# Skyward then says so and works from the keys. Load them here.
+[modules]
+sources = ["vendor_boot", "vendor_dlkm", "vendor", "system_dlkm"]
+load = ["goodix_core", "goodix_core_9926", "qca_cld3_fig_v2"]
+
+# The WLAN firmware is on the modem partition, which the phone mounts at
+# /vendor/firmware_mnt and its own recovery leaves unmounted. The chip is
+# Qualcomm's fig_v2: on the running system qca_cld3_fig_v2 is the module
+# loaded, 13.8 MB, on top of cnss2.
+[firmware]
+partition = "modem"
+
+# The persist partition, which the phone mounts at /mnt/vendor/persist.
+[partitions]
+mounted = ["persist"]
+
+# TODO [touch]: a controller that comes back from reset sending raw frames
+# needs a write to switch it to positions; see popsicle.toml and
+# vendor.xiaomi.hw.touchfeature@1.0-service.rc on the odm partition.
+#
+# [touch]
+# writes = [{ path = "/sys/class/touch/touch_dev/enable_touch_raw", value = "0" }]
+
+# TODO [firmware]: only where the phone's recovery leaves the modem
+# partition (which carries the WLAN firmware) unmounted.
+#
+# [firmware]
+# partition = "modem"
+
+# TODO [partitions]: partitions the stock recovery leaves unmounted that
+# Skyward needs mounted, such as persist.
+#
+# [partitions]
+# mounted = ["persist"]
+
+# What /odm/etc/init/vendor.xiaomi.hw.touchfeature-service.rc hands to the
+# system user on boot, read off the phone: each node is chown system system
+# and then chmod. The first is the one node at 0666, the rest at 0664.
+[[owners]]
+user = "system"
+group = "system"
+mode = 0o666
+paths = ["/dev/xiaomi-touch"]
+
+[[owners]]
+user = "system"
+group = "system"
+mode = 0o664
+paths = [
+    # Only what this phone actually makes. The rc names more — the knock and
+    # thp devices, the tp_dev folder, gesture_single_tap_state, clicktouch_raw,
+    # the /proc selftest nodes, the prox and thp tuning files — and none of
+    # those appear here, so naming them only makes Skyward wait five seconds
+    # for each before giving up on the whole phase, which is long enough that
+    # the services below never start.
+    "/sys/class/touch/touch_dev/fod_press_status",
+    "/sys/class/touch/touch_dev/fod_attn_test",
+    "/sys/class/touch/touch_dev/fod_low_attn",
+    "/sys/class/touch/touch_dev/fod_test",
+    "/sys/class/touch/touch_dev/palm_sensor",
+    "/sys/class/touch/touch_dev/palm_sensor_1",
+    "/sys/class/touch/touch_dev/panel_color",
+    "/sys/class/touch/touch_dev/panel_display",
+    "/sys/class/touch/touch_dev/panel_vendor",
+    "/sys/class/touch/touch_dev/resolution_factor",
+    "/sys/class/touch/touch_dev/abnormal_event",
+    "/sys/class/touch/touch_dev/enable_touch_raw",
+    "/sys/class/touch/touch_dev/power",
+    "/sys/class/touch/touch_dev/subsystem",
+    "/sys/class/touch/touch_dev/uevent",
+    "/sys/class/touch/touch_dev/touch_finger_status",
+    "/sys/class/touch/touch_dev/touch_gesture_debug",
+    "/sys/class/touch/touch_dev/touch_ic_buffer",
+    "/sys/class/touch/touch_dev/touch_log_level",
+    "/sys/class/touch/touch_dev/touch_doze_analysis",
+    "/sys/class/touch/touch_dev/touch_thp_ic_cmd",
+    "/sys/class/touch/touch_dev/touch_thp_ic_cmd_data",
+    "/sys/class/touch/touch_dev/touch_vendor",
+    "/sys/class/touch/touch_dev/weak_doubletap_sensor",
+]
+
+# /vendor/etc/init/hw/init.qti.kernel.rc:177 starts kernel-post-boot as
+# class core, user root, group root system wakelock graphics, oneshot.
+# Without it the CPUs stay at their highest clock and the phone heats up.
+[[service]]
+path = "/vendor/bin/sh"
+args = ["/vendor/bin/init.kernel.post_boot.sh"]
+libraries = ["/system/lib64", "/vendor/lib64"]
+oneshot = true
+user = "root"
+groups = ["root", "system", "wakelock", "graphics"]
+
+# The panel runs in THP mode. The kernel driver registers an input device that
+# advertises every multitouch axis, and then reports nothing through it: on
+# this phone the panel is read in userspace, by libtouchreport.so through
+# /dev/xiaomi-touch, which is what feeds the input device. touch_report_debug
+# is the smallest program that starts that pipeline; it links libc, libm,
+# libdl and that library, and nothing of the Android framework, so it can run
+# here. Whether it is enough to make touches arrive is what this is for.
+# The library path matters: the HAL module it loads needs libnetd_client.so,
+# which is only in the system partition, mounted here at /mnt/system and with
+# a system folder of its own inside that. Without /mnt/system/system/lib64 on
+# the path, dlopen of the HAL fails, nothing is read from the panel, and no
+# touch arrives. With it, the daemon registers its HAL and algorithm modules
+# and starts feeding the input device.
+[[service]]
+path = "/odm/bin/touch_report_debug"
+libraries = [
+    "/odm/lib64",
+    "/vendor/lib64",
+    "/mnt/system/system/lib64",
+    "/mnt/system/system_ext/lib64",
+    "/system/lib64",
+]
+user = "root"
+groups = ["root", "system", "input", "uhid"]
+
+# Qualcomm's fig_v2 over PCIe, on top of cnss2, which the running system
+# loads as qca_cld3_fig_v2. Its settings are the only file the phone keeps
+# for it under /vendor/etc/wifi/fig_v2, and the driver looks for that under
+# wlan/qca_cld/fig_v2 on the firmware path. The MAC address the stock vendor
+# recovery takes from persist is not given here; the driver falls back to the
+# one the persist link names.
+[wlan]
+modules = ["qca_cld3_fig_v2"]
+writes = [{ path = "/sys/kernel/cnss/fs_ready", value = "1" }]
+firmware = [
+    { name = "wlan/qca_cld/fig_v2/WCNSS_qcom_cfg.ini", path = "/vendor/etc/wifi/fig_v2/WCNSS_qcom_cfg.ini" },
+]
+interface = "wlan0"
+supplicant = "/vendor/bin/hw/wpa_supplicant"
+libraries = ["/system/lib64", "/vendor/lib64"]
+service = "android.hardware.wifi.supplicant.ISupplicant/default"
+probe = "http://connect.rom.miui.com/generate_204"
+
+# TODO [update]: for a Chinese system, https://update.miui.com/updates/miotaV3.php
+#
+# [update]
+# server = "https://update.miui.com/updates/miotaV3.php"
+
+# TODO [stock]: the one table skyward-pack stock cannot work without. Point
+# it at the full update package of the build the phone actually runs, and
+# give the SHA-256 of the recovery partition inside it.
+#
+# [stock]
+# version = ""
+# package = ""
+# recovery = ""
+
+# The motor is aw8693xs-i2c: it shows up as the LED class device aw_vibrator,
+# says the motor's resonant frequency in f0 (read back as 1225, so 122.5 Hz),
+# and its force feedback input device aw-haptic-hv on event5 advertises EV_FF
+# with effect types 0x120070000, which is what Skyward looks for. Writing 300
+# to /sys/class/leds/aw_vibrator/brightness turns the motor, so the hardware
+# and the node are right.
+#
+# Turning this on as
+#
+#   [haptics]
+#   resonance = "/sys/class/leds/aw_vibrator/f0"
+#   strength = { lightest = 0.25, strongest = 0.75 }
+#
+# does not work: Skyward dies with "recovery failed: load the click: Math
+# result not representable (os error 34)" within a second of the pages coming
+# up, init starts it again, and it does that every minute or so. The driver
+# does get driven — aw8693xs_play_mode enters cont mode and reads f0 back — so
+# the failure is in the waveform Skyward makes from that frequency, not in
+# finding the motor. Left off until that is understood; a crash loop is worse
+# than no vibration.

@@ -26,6 +26,18 @@ pub struct State {
     /// start, where otherwise it is the one the system names.
     pub language_chosen: bool,
     pub dark: bool,
+    /// Which theme the pages are drawn in.
+    pub theme: crate::theme::Kind,
+    /// Whether the theme follows the installed system's dark mode, and
+    /// what that mode is where it has been read.
+    pub follow_system: bool,
+    pub system_dark: Option<bool>,
+    /// The colour chosen for the accent, or the theme's own.
+    pub accent: crate::theme::Accent,
+    /// The pages are light by day and dark by night, by the clock.
+    pub night_theme: bool,
+    /// Wallpaper behind the home page: 0 none, 1 ridge, 2 orbit, 3 dots.
+    pub wallpaper: u8,
     /// The screen's brightness, as a share of the panel's normal maximum.
     pub brightness: f32,
     /// How long the screen stays on with nothing touched, by its place in
@@ -46,12 +58,68 @@ pub struct State {
     /// The time, in Unix seconds and to the minute, at which the time zone
     /// pages tell how far each zone is from UTC.
     pub now: i64,
+    /// The clock is told in twelve hours rather than twenty-four.
+    pub hour12: bool,
+    /// The date the charging screen shows, by its place in [`AOD_DATES`].
+    pub aod_date: usize,
+    /// A touch on the dark panel brings up the always-on screen.
+    pub aod_tap: bool,
+    /// Two touches in quick succession light the panel: from the always-on
+    /// screen, or from dark where the first brings it up.
+    pub wake_tap: bool,
+    /// How the file manager orders the entries of a folder.
+    pub sort: SortKey,
+    pub sort_desc: bool,
+    /// What the file manager's search field holds, and whether its keys
+    /// are up.
+    pub files_query: String,
+    pub files_search: bool,
+    /// What the slot's vbmeta says, once read.
+    pub avb: Option<Result<AvbStatus, String>>,
+    pub avb_verity: bool,
+    pub avb_verification: bool,
+    /// How the last write went, or why it did not happen.
+    pub avb_notice: Option<String>,
+    /// Whether the phone's bootloader takes the flags this page writes.
+    pub avb_writable: bool,
+    /// Whether its own verification may be turned off; dm-verity is not
+    /// this one.
+    pub avb_verification_writable: bool,
+    /// What KernelSU and the phone say, and the KMI chosen to write.
+    pub kernel_su: Option<Result<KernelSuStatus, String>>,
+    pub kernel_su_kmi: Option<usize>,
+    /// A `kernelsu.ko` the user chose rather than the one the KMI names.
+    pub kernel_su_ko: Option<String>,
+    /// The KernelSU install fetches the latest release from GitHub rather
+    /// than using the payloads carried in the recovery.
+    pub kernel_su_online: bool,
+    /// Writing KernelSU, or how it last ended.
+    pub kernel_su_job: Option<KernelSuJob>,
+    /// What Magisk and the phone say, and writing it.
+    pub magisk: Option<Result<MagiskStatus, String>>,
+    pub magisk_job: Option<KernelSuJob>,
+    /// The modules the phone's own system loads, read when the page opens.
+    pub modules: Option<Result<Vec<ModuleRow>, String>>,
+    /// The module the detail page shows, by its place in the list.
+    pub module_at: Option<usize>,
+    /// An update installed from the pages patches the new slot's boot with
+    /// the chosen root manager.
+    pub auto_root: AutoRoot,
     pub vibrate: bool,
+    /// The torch LED is lit from the quick panel.
+    pub torch: bool,
     /// How strongly the motor taps, from 0 at the slider's left end to 1
     /// at its right.
     pub vibration: f32,
     /// A computer connected over USB is offered internal storage.
     pub file_transfer: bool,
+    /// The owner's shared storage is served over the WLAN, read-only.
+    pub file_serve: bool,
+    /// The address the shared storage is served at, once the server runs.
+    pub file_serve_url: Option<String>,
+    /// An update applied from the install page is merged there and then,
+    /// rather than left for the system to merge after its first start.
+    pub merge_after: bool,
     /// A computer connected over USB gets a root shell over adb.
     pub adb: bool,
     pub reboot: usize,
@@ -89,6 +157,9 @@ pub struct State {
     pub package_name: Option<String>,
     /// What the install script last run showed, its latest lines.
     pub script_output: Vec<String>,
+    /// What flashing and installing have said, a line at a time, as a
+    /// terminal shows it.
+    pub output: Vec<String>,
     /// A zip's install script runs only if the zip was signed with one of
     /// the phone's update keys.
     pub check_signature: bool,
@@ -177,6 +248,10 @@ pub struct State {
     /// of the drive.
     pub usb_drive: Option<UsbDrive>,
     pub drive: Folder,
+    /// The folders a `kernelsu.ko` is chosen in, apart from the ones the
+    /// installer's chooser shows.
+    pub ko_storage: Folder,
+    pub ko_drive: Folder,
     /// The entry the file page describes.
     pub file: Option<FileRow>,
     pub fastboot: Fastboot,
@@ -272,6 +347,12 @@ impl Default for State {
             lang: Lang::Hans,
             language_chosen: false,
             dark: false,
+            theme: crate::theme::Kind::Obsidian,
+            follow_system: false,
+            system_dark: None,
+            accent: crate::theme::Accent::Theme,
+            night_theme: false,
+            wallpaper: 0,
             brightness: START_BRIGHTNESS,
             // Two minutes.
             screen_off: 3,
@@ -279,9 +360,37 @@ impl Default for State {
             time_zone: listed(FIRST_ZONE).expect("the first zone is one listed"),
             system_zone: None,
             now: 0,
+            hour12: false,
+            aod_date: 0,
+            aod_tap: true,
+            wake_tap: true,
+            sort: SortKey::Name,
+            sort_desc: false,
+            files_query: String::new(),
+            files_search: false,
+            avb: None,
+            avb_verity: true,
+            avb_verification: true,
+            avb_notice: None,
+            avb_writable: true,
+            avb_verification_writable: true,
+            kernel_su: None,
+            kernel_su_kmi: None,
+            kernel_su_ko: None,
+            kernel_su_online: false,
+            kernel_su_job: None,
+            magisk: None,
+            magisk_job: None,
+            modules: None,
+            module_at: None,
+            auto_root: AutoRoot::None,
             vibrate: true,
+            torch: false,
             vibration: SLIDER_START,
             file_transfer: true,
+            file_serve: false,
+            file_serve_url: None,
+            merge_after: true,
             adb: true,
             reboot: 0,
             wipe: [false; WIPES.len()],
@@ -300,6 +409,7 @@ impl Default for State {
             source: Source::Computer,
             package_name: None,
             script_output: Vec::new(),
+            output: Vec::new(),
             check_signature: false,
             recovery_partitions: false,
             keep_recovery: true,
@@ -336,6 +446,8 @@ impl Default for State {
             storage: Folder::new(""),
             usb_drive: None,
             drive: Folder::new(""),
+            ko_storage: Folder::new(""),
+            ko_drive: Folder::new(""),
             file: None,
             fastboot: Fastboot { running: false, link: UsbLink::Unplugged },
             erase: Erase::default(),
@@ -467,6 +579,8 @@ impl State {
             Screen::Files => &self.files,
             Screen::Choose(Place::Storage) => &self.storage,
             Screen::Choose(Place::UsbDrive) => &self.drive,
+            Screen::ChooseKo(Place::Storage) => &self.ko_storage,
+            Screen::ChooseKo(Place::UsbDrive) => &self.ko_drive,
             other => unreachable!("{other:?} lists no folder"),
         }
     }
@@ -476,6 +590,8 @@ impl State {
             Screen::Files => &mut self.files,
             Screen::Choose(Place::Storage) => &mut self.storage,
             Screen::Choose(Place::UsbDrive) => &mut self.drive,
+            Screen::ChooseKo(Place::Storage) => &mut self.ko_storage,
+            Screen::ChooseKo(Place::UsbDrive) => &mut self.ko_drive,
             other => unreachable!("{other:?} lists no folder"),
         }
     }

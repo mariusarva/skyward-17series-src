@@ -6,15 +6,17 @@ use std::path::{Path, PathBuf};
 pub mod modprobe;
 
 /// Where a module source's files are in the recovery: the vendor_boot
-/// ramdisk's modules under /lib/modules, the vendor_dlkm and vendor
-/// partitions where they are mounted, and the kernel's own modules in
-/// system_dlkm, which it also keeps in one folder.
+/// ramdisk's modules under /lib/modules, and the vendor_dlkm, vendor and
+/// system_dlkm partitions where they are mounted.
 pub fn source_dir(source: &str) -> Result<PathBuf> {
     Ok(PathBuf::from(match source {
         "vendor_boot" => "/lib/modules",
         "vendor_dlkm" => "/vendor_dlkm/lib/modules",
         "vendor" => "/vendor/lib/modules",
-        "system_dlkm" => "/system_dlkm/flatten/lib/modules",
+        // system_dlkm mounts at /system_dlkm and keeps its modules in
+        // lib/modules there. This used to name a flatten folder that nothing
+        // in the tree creates, so the source was never there to search.
+        "system_dlkm" => "/system_dlkm/lib/modules",
         _ => bail!("unknown module source {source:?}"),
     }))
 }
@@ -33,9 +35,15 @@ pub fn load(dirs: &[PathBuf], names: &[String]) -> Result<Vec<PathBuf>> {
             .ok_or_else(|| anyhow!("{file} is in none of {dirs:?}"))?;
         let graph = parse_dep(dir)?;
         for m in graph.load_order(std::slice::from_ref(&file)) {
-            let path = graph
-                .resolve_path(&m)
-                .ok_or_else(|| anyhow!("{m} is listed in {}/modules.dep but missing", dir.display()))?;
+            // A module's dependencies are not all in the folder its own
+            // modules.dep was read from: the WLAN driver comes from
+            // vendor_dlkm and needs rfkill.ko, which is a kernel module that
+            // only system_dlkm carries. Look for each one in every source.
+            let path = dirs
+                .iter()
+                .filter(|d| d.is_dir())
+                .find_map(|d| find_in(d, &m))
+                .ok_or_else(|| anyhow!("{m} is listed in {}/modules.dep but is in none of {dirs:?}", dir.display()))?;
             insmod(&path, "")?;
             loaded.push(path);
         }
@@ -120,6 +128,15 @@ impl ModuleGraph {
     }
 }
 
+/// The file `name` in `dir`, or under it.
+fn find_in(dir: &Path, name: &str) -> Option<PathBuf> {
+    let direct = dir.join(name);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    find_file(dir, name)
+}
+
 fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
     let rd = fs::read_dir(dir).ok()?;
     for e in rd.flatten() {
@@ -182,4 +199,35 @@ mod tests {
     fn strips_paths_to_basenames() {
         assert_eq!(basename("kernel/drivers/foo/bar.ko"), "bar.ko");
     }
+}
+
+/// Take `names` out of the kernel, last loaded first. A module the kernel
+/// does not have is not an error.
+pub fn unload(names: &[String]) -> Result<Vec<String>> {
+    let mut gone = Vec::new();
+    for name in names.iter().rev() {
+        if removed(name)? {
+            gone.push(name.clone());
+        }
+    }
+    Ok(gone)
+}
+
+#[cfg(target_os = "android")]
+fn removed(name: &str) -> Result<bool> {
+    let cname = std::ffi::CString::new(name).map_err(|e| anyhow!("{name} is no module's name: {e}"))?;
+    let rc = unsafe { libc::syscall(libc::SYS_delete_module, cname.as_ptr(), libc::O_NONBLOCK as libc::c_int) };
+    if rc == 0 {
+        return Ok(true);
+    }
+    let e = std::io::Error::last_os_error();
+    if e.raw_os_error() == Some(libc::ENOENT) {
+        return Ok(false);
+    }
+    Err(anyhow!("{name} is still in the kernel: {e}"))
+}
+
+#[cfg(not(target_os = "android"))]
+fn removed(_name: &str) -> Result<bool> {
+    bail!("modules are loaded only on the phone")
 }

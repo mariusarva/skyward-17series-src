@@ -40,6 +40,7 @@ unreadable = "Unreadable"
 unexpected = "Something went wrong."
 try_again = "Try again"
 done = "Done"
+ok = "OK"
 # Over the switches of a page.
 options = "Options"
 stop = "Stop"
@@ -74,7 +75,6 @@ up_to = "{cores}, up to {ghz}GHz"
 
 [battery]
 charging = "Charging"
-charging_quickly = "Charging quickly"
 not_charging = "Not charging"
 full = "Full"
 unknown = "Unknown"
@@ -671,6 +671,8 @@ remove = "Slide to remove"
 # What pages are called, both on the rows that open them and in their own
 # titles.
 [page]
+wallpaper = "Wallpaper"
+tools = "Tools"
 home = "Home"
 wlan = "Wi-Fi"
 decrypt = "Decrypt"
@@ -698,10 +700,19 @@ wipe = "Wipe data"
 relabel = "Fix SELinux contexts"
 filesystems = "Filesystems"
 
+appearance = "Theme"
 [home]
 # Under the word that the second system did not start.
 tap_to_see_why = "Tap to see why"
 no_second_system = "No second system"
+
+# What the settings page says beside its Skyward update entry.
+tile_install = "Flash a zip package"
+tile_backup = "Partitions and data"
+tile_restore = "Restore from a backup"
+tile_reboot = "System / recovery"
+torch = "Flashlight"
+dark = "Dark"
 
 # What Skyward started without, as it could not be opened or read, and
 # under each, where the reason is.
@@ -712,7 +723,6 @@ settings = "Settings weren't read"
 details = "This phone's details weren't read"
 why = "The log says why"
 
-# What the settings page says beside its Skyward update entry.
 [skyward_update]
 updating = "Updating"
 updated = "Updated"
@@ -733,6 +743,7 @@ from_github = "The new version is downloaded from GitHub and goes into the recov
 both_slots = "The new version goes into the recovery partition of the slot that starts next, and into the other slot's where it holds Skyward."
 reboot_to_use = "Once updated, reboot to recovery to use the new version."
 
+
 [settings]
 light_mode = "Light mode"
 dark_mode = "Dark mode"
@@ -750,6 +761,7 @@ debugging = "Debugging"
 about = "About"
 
 # Where the phone can restart to.
+interface = "Interface"
 [reboot]
 to = "Reboot to"
 next_boot = "Next boot"
@@ -784,6 +796,9 @@ android_version = "Android version"
 data_partition = "data partition"
 storage = "Storage"
 storage_capacity = "Storage capacity"
+storage_free = "Free space"
+root = "Root"
+not_installed = "Not installed"
 codename = "Codename"
 recovery_version = "Recovery version"
 kernel_version = "Kernel version"
@@ -800,6 +815,8 @@ voltage = "Voltage"
 internal_storage = "Internal storage"
 free_of = "{free} free of {total}"
 total_unmounted = "{total} in all · data partition not mounted"
+cpu_temperature = "CPU temperature"
+wifi_temperature = "Wi-Fi temperature"
 
 [decrypt]
 data_partition = "Decrypt the data partition"
@@ -835,6 +852,10 @@ other = "Try again in {n} seconds"
 # The install page: the system on the phone now, and where a package can
 # come from.
 [install]
+formats = "Package formats"
+target_slot = "Target slot"
+backup_hint = "Back up the current system before installing"
+backup_hint_note = "Save its partitions and data on the Backup page so you can restore them if something goes wrong."
 current_system = "Current system"
 security_patch = "Security patch"
 slot_detail = "{slot}, and a system update installs to slot {other}"
@@ -940,6 +961,13 @@ reason = "Reason"
 package = "Package"
 
 # An install that waits to be confirmed.
+power_title = "Don't power off"
+power_one = "Losing power while a partition is written leaves a boot that won't start."
+power_two = "What is written doesn't roll back on its own."
+step_check = "Check the package"
+step_write = "Write partitions"
+step_verify = "Verify"
+step_done = "Done"
 [installing.confirm]
 wipe_needed = "All data has to be wiped"
 version_resets_with_cache = "Installing {v} then empties the data partition, apps, accounts, settings and internal storage included, and formats the metadata and cache partitions."
@@ -1051,6 +1079,11 @@ keep_backups = "Keep backups"
 note = "Wiping app data or app caches needs the data partition decrypted first. What is wiped can't be brought back."
 
 # The `n` parts chosen on the wipe page, and the `size` they take.
+# Exactly what each choice of the wipe page erases.
+danger_title = "This erases all user data"
+danger_one = "Photos, apps and files go for good."
+danger_two = "Backed-up partitions stay as they are."
+
 [wipe.chosen]
 one = "{n} item chosen, {size}"
 other = "{n} items chosen, {size}"
@@ -1060,7 +1093,6 @@ other = "{n} items chosen, {size}"
 one = "{n} backup in Skyward/backups, {size}"
 other = "{n} backups in Skyward/backups, {size}"
 
-# Exactly what each choice of the wipe page erases.
 [wipe.what]
 app_data = "/data/data, /data/user, /data/user_de, and Android/data and Android/media in internal storage. Apps go back to how they were first installed"
 media = "/data/media: the photos, videos and files in /sdcard, the backups in Skyward/backups among them"
@@ -1152,6 +1184,7 @@ verify = "Verify when done"
 verify_note = "Checks the backup's files are whole"
 note = "Backups go in the Skyward/backups folder, named by when they began."
 
+selected = "{count} partitions selected"
 # What a backup left out as it could not be read: the heading, and why,
 # over the paths.
 [backup.naming]
@@ -1282,6 +1315,12 @@ output = "Program output"
 copy_here = "Copy here"
 move_here = "Move here"
 root = "Root"
+search = "Search files"
+sort_asc = "Ascending"
+sort_desc = "Descending"
+places = "Places"
+my_phone = "My phone"
+storage_device = "Internal storage"
 none = "No files"
 unreadable = "This folder can't be read"
 name = "Name"
@@ -1628,6 +1667,7 @@ decrypt_to_restore = "Decrypt before restoring the data partition or internal st
 # next starts.
 restore_once_made = "The data partition was wiped. Start the system once to make it anew, then restore"
 slot_already_next = "Slot {slot} already starts next"
+slot_unbootable = "Slot {slot} is marked unbootable, so it was not chosen"
 slot_starts_next = "Slot {slot} starts next"
 switch_failed = "Couldn't switch: {why}"
 remove_failed = "Couldn't remove: {why}"
@@ -1727,6 +1767,8 @@ rewritten = "Something else has written the boot partitions since Skyward put th
 unrecorded = "The boot partitions hold a second system's boot images, and what Skyward kept of them is gone, so it can't put the main system's back. Flash the main system's boot and init_boot images again."
 changed = "The main system's vendor_boot or dtbo partition has changed since the second system was installed, so the second system may not start properly."
 space_used = "Space used"
+space_free = "Free in the data partition"
+free_room = "Free in the data partition: {size}"
 remove = "Remove the second system"
 ask_remove = "Remove the second system and all its data? It can't be brought back."
 ask_remove_running = "The phone goes back to the main system first, then the second system and all its data are removed for good."
@@ -1808,3 +1850,159 @@ none = "Nothing here to install"
 no_usb_drive = "No USB drive"
 connect_usb_drive = "Connect a USB drive through OTG to see its files here."
 usb_drive_format = "Use a USB drive formatted as FAT32 or exFAT. {why}"
+
+# This fork's own pages: always-on settings, file sorting, AVB,
+# the output page and the install options.
+start = "Install"
+[local]
+time_format = "Time format"
+always_on_date = "Always-on date"
+file_sorting = "File sorting"
+single_tap_aod = "Single tap for always-on"
+double_tap_wake = "Double tap to wake"
+wireless_transfer = "Wireless transfer"
+wireless_note = "Wireless transfer needs Wi-Fi and an open storage; the address shows as a notification, and a computer on the same network opens it in a browser."
+avb_checks = "AVB checks"
+avb_write = "Write AVB"
+avb_reading = "Reading vbmeta…"
+avb_read_failed = "Could not read"
+avb_unlocked = "unlocked"
+avb_locked = "locked"
+avb_boot_verification = "Boot verification"
+avb_note = "Only the flags in the vbmeta header change; the bootloader must be unlocked. Both slots are written."
+avb_unsupported = "This phone's bootloader checks vbmeta itself: turning a check off here leaves it at the bootloader, so only turning checks back on is written."
+avb_verity_only = "This phone's bootloader verifies the boot image itself: dm-verity may be turned off, but turning boot verification off leaves it at the bootloader."
+avb_written = "Written."
+avb_locked_refusal = "The bootloader is locked; vbmeta is not written."
+avb_on = "on"
+avb_off = "off"
+hour12 = "12-hour"
+hour24 = "24-hour"
+time_format_note = "The status bar and the always-on clock both tell the time this way."
+aod_date_note = "Shown on the always-on screen that comes up with a cable."
+sort_note = "Folders stay first; within a kind, the choice here orders the list."
+sort_by = "Sort by"
+sort_order = "Order"
+sort_as_listed = "As listed"
+sort_name = "Name"
+sort_size = "Size"
+sort_modified = "Modified"
+sort_kind = "Type"
+date_whole = "The whole date"
+date_none = "No date"
+date_lunar = "Month, day, weekday and lunar"
+month_day = "{month} {d}"
+weekday_mon = "Mon"
+weekday_tue = "Tue"
+weekday_wed = "Wed"
+weekday_thu = "Thu"
+weekday_fri = "Fri"
+weekday_sat = "Sat"
+weekday_sun = "Sun"
+output_data_partition = "data partition"
+output_empty = "No output yet"
+output_title = "Output"
+build_info = "Build"
+built_for = "Built for"
+built_at = "Built at"
+built_by = "Built by"
+tap_to_type = "Tap to type"
+enter_code = "Enter the code"
+merge_after = "Merge after install"
+merge_note = "Merge the update in recovery right after it is written, rather than after the system's first start."
+unlock_incorrect = "Incorrect password; try again."
+unlock_wait = "Too many tries; wait {seconds} seconds."
+unlock_wait_any = "Too many tries; wait a while."
+am = "AM"
+pm = "PM"
+
+[kernel_su]
+title = "KernelSU"
+reading = "Reading…"
+not_read = "Not read"
+installed = "Installed"
+not_installed = "Not installed"
+status = "Status"
+kmi = "KMI"
+local_module = "Kernel module"
+built_in = "Built in"
+choose_ko = "Choose a .ko file"
+not_ko = "That file is not a kernel module (.ko)"
+ko_note = "A local .ko replaces the module bundled for the KMI; the KMI still decides boot or init_boot."
+target = "Target"
+locked = "Locked"
+none = "None"
+working = "Writing KernelSU…"
+installed_to = "Written to"
+restored = "Restored"
+failed = "Not written:"
+note = "The KMI chosen by default follows the kernel version; choose another if this phone needs it. Only the current slot is written."
+no_data = "Internal storage is not open; decrypt data first."
+busy = "KernelSU is being written; wait for it to end."
+install = "Write KernelSU"
+
+online = "Use the latest KernelSU online"
+online_note = "The latest ksud, matching module and manager are downloaded from GitHub; a network is needed."
+downloaded = "Downloaded latest KernelSU"
+fallback = "Online fetch failed; using the built-in KernelSU."
+restore_target = "Restore stock {target}"
+[magisk]
+title = "Magisk"
+working = "Writing Magisk…"
+busy = "Magisk is being written; wait for it to end."
+install = "Write Magisk"
+note = "Magisk patches the current slot's boot image. Back up first; only the current slot is written."
+
+[modules]
+title = "Modules"
+reading = "Reading…"
+not_read = "Not read"
+empty = "No modules installed"
+note = "Open a module to see what it is, or turn it off here."
+read_only = "Managed by Android now; it can only be viewed here."
+pending = "Pending next start"
+removing = "Removed next start"
+turn_on = "Turn it on"
+turn_off = "Turn it off"
+uninstall = "Uninstall"
+keep = "Keep it"
+uninstall_note = "Uninstalling takes effect at the next start, and can be undone until then."
+install_zip = "Install as module"
+install_done = "Installed; it loads at the next start."
+
+[root]
+title = "Root"
+auto_patch = "Auto-patch after install"
+auto_patch_note = "After an update is written, patch the new slot's boot image with the installed root before you restart."
+none = "Off"
+other_root = "Restore the other root manager's boot image first; both cannot stay installed."
+
+[theme]
+obsidian = "Obsidian"
+graphite = "Graphite"
+midnight = "Midnight"
+dawn = "Dawn"
+note = "Only the colours change; the pages keep their layout."
+
+obsidian_note = "Black ground, green accent"
+graphite_note = "Deep grey, blue accent"
+midnight_note = "Pure black, orange accent"
+dawn_note = "Light ground, indigo accent"
+follow = "Follow system"
+follow_note = "Takes the installed system's dark mode."
+accent = "Accent colour"
+accent_note = "The colour chosen colours switches, sliders and highlights. Picking a theme again brings its own accent back."
+night = "Dark at night"
+night_note = "Dawn from 07:00 to 19:00 and Obsidian otherwise, by the clock's zone."
+
+[about]
+system = "System"
+battery = "Battery"
+battery_storage = "Battery and storage"
+
+[wallpaper]
+none = "None"
+ridge = "Ridge"
+orbit = "Orbit"
+dots = "Dots"
+note = "The wallpaper sits behind the home page. Cards stay dark so text stays readable."

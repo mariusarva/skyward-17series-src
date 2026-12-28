@@ -7,12 +7,14 @@
 use std::collections::HashMap;
 
 pub mod boot;
+pub mod health;
 pub mod install;
 pub mod package;
 pub mod state;
 pub mod store;
 pub mod switch;
 
+pub use health::Health;
 pub use state::{State, Who};
 pub use switch::Held;
 
@@ -32,6 +34,10 @@ pub struct Overview {
     pub changed: bool,
     /// What the boot partitions hold, set against what is kept of them.
     pub held: Held,
+    /// The bytes free in the data partition, where it could be read.
+    pub free: Option<u64>,
+    /// What is wrong with the second system, if anything.
+    pub health: Health,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
