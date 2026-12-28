@@ -1,7 +1,7 @@
 use crate::app::{
     Action, AutoRoot, BackupAt, BackupEnd, BackupField, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field, FileKind,
     FileOp, FileTask, Folder, Frame, FsAction, FsChoice, FsRow, Have, Hit, Install, JobEnd, Keep, KernelSuEnd, Keys, LeftOut, LeftOutWhy, Log,
-    Menu, Missing, Part, Pick, Place, Region, Rows,
+    Menu, Missing, Part, Pick, Place, QuickTool, Region, Rows,
     Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
     ADDABLE, AOD_DATES, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, LOGS, MEDIA_PART, SCREEN_OFF, SORT_KEYS, TARGETS, TIME_ZONES,
     UTC, WIPES, installs, listed, slider_place, starting,
@@ -123,6 +123,7 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::Slot => slot(cx),
         Screen::Systems => systems(cx),
         Screen::Theme => theme(cx),
+        Screen::QuickTools => quick_tools_page(cx),
   Screen::Wallpaper => wallpaper(cx),
         Screen::Fastboot => fastboot(cx),
         Screen::Erase => erase(cx),
@@ -677,22 +678,45 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
     }
 
     // ===== tools, a quiet 2-column grid inside one card =====
-    let mut tools: Vec<(String, Icon, Option<String>, Action, Rgba)> = Vec::new();
+    let mut tools: Vec<(QuickTool, String, Icon, Option<String>, Action, Rgba)> = Vec::new();
     if let Some(wl) = &cx.state.wlan {
-        tools.push((l.pick(texts::page::WLAN).to_string(), Icon::Wlan, Some(fmt::wlan_value(l, wl).to_string()), Action::Open(Screen::Wlan), accent));
+        tools.push((
+            QuickTool::Wlan,
+            l.pick(texts::page::WLAN).to_string(),
+            Icon::Wlan,
+            Some(fmt::wlan_value(l, wl).to_string()),
+            Action::Open(Screen::Wlan),
+            accent,
+        ));
     }
     if cx.state.offers(Screen::Systems) {
         // The title alone: the systems' names beside it squeezed it to one
         // letter with an ellipsis.
-        tools.push((l.pick(texts::page::DUAL_BOOT).to_string(), Icon::Systems, None, Action::Open(Screen::Systems), accent));
+        tools.push((
+            QuickTool::DualBoot,
+            l.pick(texts::page::DUAL_BOOT).to_string(),
+            Icon::Systems,
+            None,
+            Action::Open(Screen::Systems),
+            accent,
+        ));
     }
-    tools.push((l.pick(texts::page::MOUNT).to_string(), Icon::Mount, None, Action::Open(Screen::Mount), t.pal.subtitle));
-    tools.push((l.pick(texts::page::DECRYPT).to_string(), Icon::Lock, Some(fmt::data(l, &cx.state.data).to_string()), Action::Open(Screen::Decrypt), accent));
-    tools.push((l.pick(texts::page::ADVANCED).to_string(), Icon::More, None, Action::Open(Screen::Advanced), t.pal.subtitle));
-    tools.push((l.pick(texts::page::SETTINGS).to_string(), Icon::Gear, None, Action::Open(Screen::Settings), t.pal.subtitle));
-    tools.push((l.pick(texts::page::WIPE).to_string(), Icon::Wipe, None, Action::Open(Screen::Wipe), t.pal.danger));
+    tools.push((QuickTool::Mount, l.pick(texts::page::MOUNT).to_string(), Icon::Mount, None, Action::Open(Screen::Mount), t.pal.subtitle));
+    tools.push((
+        QuickTool::Decrypt,
+        l.pick(texts::page::DECRYPT).to_string(),
+        Icon::Lock,
+        Some(fmt::data(l, &cx.state.data).to_string()),
+        Action::Open(Screen::Decrypt),
+        accent,
+    ));
+    tools.push((QuickTool::Advanced, l.pick(texts::page::ADVANCED).to_string(), Icon::More, None, Action::Open(Screen::Advanced), t.pal.subtitle));
+    tools.push((QuickTool::Settings, l.pick(texts::page::SETTINGS).to_string(), Icon::Gear, None, Action::Open(Screen::Settings), t.pal.subtitle));
+    tools.push((QuickTool::Wipe, l.pick(texts::page::WIPE).to_string(), Icon::Wipe, None, Action::Open(Screen::Wipe), t.pal.danger));
     // r13 数据分区应用页: 进入 DataApps 的入口(ours 保留)
-    tools.push((l.pick(texts::dataapps::TITLE).to_string(), Icon::Install, None, Action::Open(Screen::DataApps), t.pal.subtitle));
+    tools.push((QuickTool::DataApps, l.pick(texts::dataapps::TITLE).to_string(), Icon::Install, None, Action::Open(Screen::DataApps), t.pal.subtitle));
+    // The tools turned off in the settings stay off this card.
+    tools.retain(|(tool, ..)| !cx.state.tools_hidden.iter().any(|hidden| hidden == tool.name()));
 
     let tools_y = y;
     let cell_x = x + m.dp(8.0);
@@ -700,7 +724,11 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
     let cell_w = (w - m.dp(16.0) - cell_gap) / 2.0;
     let cell_h = m.dp(78.67);
     let grid_rows = (tools.len() + 1) / 2;
-    let tools_h = m.dp(32.0) + grid_rows as f32 * cell_h + grid_rows.saturating_sub(1) as f32 * cell_gap + m.dp(8.0);
+    let tools_h = if tools.is_empty() {
+        m.dp(32.0) + m.dp(30.0) + m.dp(8.0)
+    } else {
+        m.dp(32.0) + grid_rows as f32 * cell_h + grid_rows.saturating_sub(1) as f32 * cell_gap + m.dp(8.0)
+    };
     let tools_bg = if t.dark { mix(t.pal.card, Rgba::rgb(0, 0, 0), 0.25) } else { t.pal.card };
     c.fill_round_rect(x, tools_y, w, tools_h, r_card, tools_bg);
     c.stroke_round_rect(x, tools_y, w, tools_h, r_card, hair, edge);
@@ -708,9 +736,12 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
     let count_text = format!("{}", tools.len());
     let count_w = c.text_width(&f.body, &count_text, m.dp(8.0));
     c.text_vc(&f.body, &count_text, x + w - pad - count_w, tools_y + m.dp(17.0), m.dp(8.0), t.pal.value, None);
+    if tools.is_empty() {
+        c.text_vc(&f.body, l.pick(texts::quick_tools::EMPTY), x + pad, tools_y + m.dp(47.0), m.dp(9.0), t.pal.subtitle, Some(w - pad * 2.0));
+    }
 
     let cell_y0 = tools_y + m.dp(32.0);
-    for (k, (title, icon, value, action, tint)) in tools.iter().enumerate() {
+    for (k, (_, title, icon, value, action, tint)) in tools.iter().enumerate() {
         let col = k % 2;
         let row = k / 2;
         let tx = cell_x + (cell_w + cell_gap) * col as f32;
@@ -892,8 +923,19 @@ pub fn settings(cx: &Ctx) -> Frame {
     let top = t.m.content_top;
     let now = theme_name(l, s.theme);
     let top = widgets::section_first(&mut c, t, f, top, l.pick(texts::settings::INTERFACE));
-    let themes = widgets::list(&mut c, t, f, top, &[Row::new(l.pick(texts::page::APPEARANCE)).trail(Trail::Value(&now))]);
-    out.push(Hit { rect: themes.rows[0], action: Action::Open(Screen::Theme) });
+    let shown_tools = QuickTool::ALL.iter().filter(|tool| quick_tool_shown(s, **tool)).count();
+    let tools_value = format!("{shown_tools}/{}", QuickTool::ALL.len());
+    let themes = widgets::list(
+        &mut c,
+        t,
+        f,
+        top,
+        &[
+            Row::new(l.pick(texts::page::APPEARANCE)).trail(Trail::Value(&now)),
+            Row::new(l.pick(texts::page::QUICK_TOOLS)).trail(Trail::Value(&tools_value)),
+        ],
+    );
+    out.extend(hits(&themes.rows, &[Action::Open(Screen::Theme), Action::Open(Screen::QuickTools)]));
     let mut y = widgets::section(&mut c, t, f, themes.bottom, l.pick(texts::settings::BRIGHTNESS));
     let off = fmt::screen_off(l, SCREEN_OFF[s.screen_off]);
     let below = Row::new(l.pick(texts::page::SCREEN_TIMEOUT)).trail(Trail::Value(&off));
@@ -1129,6 +1171,17 @@ pub fn theme(cx: &Ctx) -> Frame {
         if s.theme == *kind {
             c.stroke_round_rect(x + m.dp(1.0), y + m.dp(1.0), w - m.dp(2.0), h - m.dp(2.0), m.dp(21.0), m.dp(2.0), pal.accent);
         }
+        // The one the recovery starts in, marked so it is found at once.
+        if *kind == crate::theme::Kind::default() {
+            let badge = l.pick(texts::theme::DEFAULT);
+            let bpx = m.dp(8.0);
+            let bw = c.text_width(&f.body, badge, bpx) + m.dp(14.0);
+            let bh = m.dp(18.0);
+            let bx = x + w - m.dp(12.0) - bw;
+            let by = y + m.dp(84.0);
+            c.fill_round_rect(bx, by, bw, bh, bh / 2.0, pal.accent);
+            c.text_vc(&f.body, badge, bx + m.dp(7.0), by + bh / 2.0, bpx, pal.bg, None);
+        }
         out.push(Hit { rect: Rect::new(x, y, w, h), action: Action::Theme(*kind) });
     }
     let grid_bottom = top + 2.0 * (h + gap) - gap;
@@ -1177,7 +1230,75 @@ pub fn theme(cx: &Ctx) -> Frame {
         &follow.rows,
         &[Action::Toggle(Switch::FollowSystem), Action::Toggle(Switch::NightTheme)],
     ));
-    Frame::new(t, fit(c, t, follow.bottom), out, l.pick(texts::page::APPEARANCE), top)
+    // One tap back to the theme the recovery starts in, its own accent with it.
+    let reset = widgets::list(
+        &mut c,
+        t,
+        f,
+        follow.bottom + m.dp(8.0),
+        &[Row::new(l.pick(texts::theme::RESET)).trail(Trail::Arrow)],
+    );
+    out.extend(hits(&reset.rows, &[Action::Theme(crate::theme::Kind::default())]));
+    Frame::new(t, fit(c, t, reset.bottom), out, l.pick(texts::page::APPEARANCE), top)
+}
+
+/// Whether `tool` is offered by this phone and not turned off in the
+/// settings, so it shows on the home page's card.
+pub fn quick_tool_shown(s: &State, tool: QuickTool) -> bool {
+    let offered = match tool {
+        QuickTool::Wlan => s.wlan.is_some(),
+        QuickTool::DualBoot => s.offers(Screen::Systems),
+        _ => true,
+    };
+    offered && !s.tools_hidden.iter().any(|hidden| hidden == tool.name())
+}
+
+/// What a quick tool is called in `l`.
+fn quick_tool_title(tool: QuickTool, l: Lang) -> &'static str {
+    l.pick(match tool {
+        QuickTool::Wlan => texts::page::WLAN,
+        QuickTool::DualBoot => texts::page::DUAL_BOOT,
+        QuickTool::Mount => texts::page::MOUNT,
+        QuickTool::Decrypt => texts::page::DECRYPT,
+        QuickTool::Advanced => texts::page::ADVANCED,
+        QuickTool::Settings => texts::page::SETTINGS,
+        QuickTool::Wipe => texts::page::WIPE,
+        QuickTool::DataApps => texts::dataapps::TITLE,
+    })
+}
+
+/// The colour and mark a quick tool's row carries.
+fn quick_tool_mark(tool: QuickTool) -> (Rgba, Icon) {
+    match tool {
+        QuickTool::Wlan => (BLUE, Icon::Wlan),
+        QuickTool::DualBoot => (PURPLE, Icon::Systems),
+        QuickTool::Mount => (SLATE, Icon::Mount),
+        QuickTool::Decrypt => (ORANGE, Icon::Lock),
+        QuickTool::Advanced => (SLATE, Icon::More),
+        QuickTool::Settings => (SLATE, Icon::Gear),
+        QuickTool::Wipe => (RED, Icon::Wipe),
+        QuickTool::DataApps => (GREEN, Icon::Install),
+    }
+}
+
+/// The quick tools of the home page, each turned on or off: what is turned
+/// off stays off the card there.
+pub fn quick_tools_page(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = page(cx);
+    let top = t.m.content_top;
+    let rows: Vec<Row> = QuickTool::ALL
+        .iter()
+        .map(|&tool| {
+            let hidden = s.tools_hidden.iter().any(|name| name == tool.name());
+            let (color, icon) = quick_tool_mark(tool);
+            Row::new(quick_tool_title(tool, l)).icon(color, icon).trail(Trail::Switch(!hidden))
+        })
+        .collect();
+    let list = widgets::list(&mut c, t, f, top, &rows);
+    let y = widgets::footnote(&mut c, t, f, list.bottom, l.pick(texts::quick_tools::NOTE));
+    let actions: Vec<Action> = QuickTool::ALL.iter().map(|&tool| Action::Toggle(Switch::QuickTool(tool))).collect();
+    Frame::new(t, fit(c, t, y), hits(&list.rows, &actions), l.pick(texts::page::QUICK_TOOLS), top)
 }
 
 /// What a theme is called in `l`.

@@ -54,6 +54,10 @@ pub struct Settings {
     /// Wallpaper behind the home page: 0 none, 1 ridge, 2 orbit, 3 dots.
     #[serde(default)]
     pub wallpaper: u8,
+    /// The quick tools turned off, by the name [`crate::app::QuickTool::name`]
+    /// gives them; none for all of them shown.
+    #[serde(default)]
+    pub tools_hidden: Vec<String>,
     /// The screen's brightness, as a share of the panel's normal maximum:
     /// the light itself, wherever the slider's scale has it.
     pub brightness: f32,
@@ -181,6 +185,7 @@ impl Settings {
             accent: state.accent.name().to_string(),
             night_theme: state.night_theme,
             wallpaper: state.wallpaper,
+            tools_hidden: state.tools_hidden.clone(),
             brightness: state.brightness,
             screen_off: SCREEN_OFF[state.screen_off].map_or(0, |ms| ms / 1000),
             follow_system_time_zone: state.follow_system_zone,
@@ -254,6 +259,12 @@ impl Settings {
         state.accent = crate::theme::Accent::from_name(&self.accent).unwrap_or_default();
         state.night_theme = self.night_theme;
           state.wallpaper = self.wallpaper.min(3);
+        state.tools_hidden = self
+            .tools_hidden
+            .iter()
+            .filter_map(|name| crate::app::QuickTool::named(name))
+            .map(|tool| tool.name().to_string())
+            .collect();
         if state.follow_system && let Some(dark) = state.system_dark {
             state.dark = dark;
         }

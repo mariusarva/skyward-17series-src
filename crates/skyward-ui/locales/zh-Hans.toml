@@ -597,6 +597,7 @@ remove = "滑动以删除"
 
 keep_lock = "滑动以开启"
 [page]
+quick_tools = "快捷工具"
 wallpaper = "壁纸"
 tools = "快捷工具"
 home = "主页"
@@ -1755,6 +1756,8 @@ none = "关闭"
 other_root = "请先恢复另一个 Root 的原厂 boot，两者不能共存。"
 
 [theme]
+default = "默认"
+reset = "恢复默认主题"
 obsidian = "曜石"
 graphite = "石墨"
 midnight = "极夜"
@@ -1791,3 +1794,6 @@ uninstall = "卸载"
 ask = "卸载「{name}」？它的数据一并删除。"
 waiting = "正在读取应用…"
 
+[quick_tools]
+note = "关闭的项不出现在首页快捷工具里，点开关即可恢复。"
+empty = "快捷工具已全部隐藏，可在「设置 › 快捷工具」中恢复。"

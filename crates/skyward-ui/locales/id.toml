@@ -597,6 +597,7 @@ remove = "Geser untuk hapus"
 
 keep_lock = "Slide to keep it"
 [page]
+quick_tools = "Quick tools"
 wallpaper = "Wallpaper"
 tools = "Alat"
 home = "Beranda"
@@ -1755,6 +1756,8 @@ none = "Mati"
 other_root = "Pulihkan dulu image boot pengelola root lainnya; keduanya tidak bisa berdampingan."
 
 [theme]
+default = "Default"
+reset = "Restore default theme"
 obsidian = "Obsidian"
 graphite = "Graphite"
 midnight = "Midnight"
@@ -1791,3 +1794,6 @@ uninstall = "Uninstall"
 ask = "Uninstall {name}? Its data goes with it."
 waiting = "Reading the apps…"
 
+[quick_tools]
+note = "Turned off tools stay off the home page's card. Tap a switch to bring one back."
+empty = "All quick tools are hidden. Turn them back on under Settings, Quick tools."

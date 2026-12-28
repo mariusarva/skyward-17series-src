@@ -165,6 +165,19 @@ impl App {
                 self.refresh();
             }
             Action::Toggle(switch) => {
+                // A quick tool is turned off or on in the settings: it stays
+                // off the home page's card while it is listed here.
+                if let Switch::QuickTool(tool) = switch {
+                    let name = tool.name();
+                    match self.state.tools_hidden.iter().position(|hidden| hidden == name) {
+                        Some(at) => {
+                            self.state.tools_hidden.remove(at);
+                        }
+                        None => self.state.tools_hidden.push(name.to_string()),
+                    }
+                    self.refresh();
+                    return Vec::new();
+                }
                 // Keeping the screen lock is a risk taken on, and it is said
                 // every time it is turned on, not once: the switch is only
                 // turned on by the slide under it, and a tap while the risk
@@ -227,7 +240,9 @@ impl App {
                     Switch::KeepSystems => &mut self.state.keep_systems,
                     Switch::WlanAuto => &mut self.state.wlan_auto,
                     Switch::WlanKeep => &mut self.state.wlan_keep,
-                    Switch::ChargeStep(_) | Switch::ThermalGuard | Switch::Wlan | Switch::SystemTimeZone | Switch::Dark => unreachable!("the switch is handled above"),
+                    Switch::ChargeStep(_) | Switch::ThermalGuard | Switch::Wlan | Switch::SystemTimeZone | Switch::Dark | Switch::QuickTool(_) => {
+                        unreachable!("the switch is handled above")
+                    }
                 };
                 *on = !*on;
                 let now_on = *on;
@@ -1559,5 +1574,131 @@ mod tests {
         app.touch(Touch::Up(0), &f, 0);
         assert_eq!(app.state.held, []);
         assert_eq!(app.state.search, "q");
+    }
+}
+
+#[cfg(test)]
+mod quick_tools_tests {
+    use super::*;
+    use crate::app::testing::*;
+    use crate::settings::Settings;
+
+    fn home_opens(app: &mut App, f: &Fonts, i: &skyward_info::DeviceInfo) -> Vec<Screen> {
+        app.frame(f, i)
+            .hits
+            .iter()
+            .filter_map(|hit| match hit.action {
+                Action::Open(screen) => Some(screen),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_home_card_lists_the_tools_and_leaves_out_the_ones_turned_off() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.state.wlan = Some(Wlan::default());
+        app.state.dual_boot = true;
+        app.refresh();
+        let shown = home_opens(&mut app, &f, &i);
+        for screen in [
+            Screen::Wlan,
+            Screen::Systems,
+            Screen::Mount,
+            Screen::Decrypt,
+            Screen::Advanced,
+            Screen::Settings,
+            Screen::Wipe,
+            Screen::DataApps,
+        ] {
+            assert!(shown.contains(&screen), "{screen:?} is on the home page's card");
+        }
+        app.state.tools_hidden = vec!["wipe".to_string(), "wlan".to_string()];
+        app.refresh();
+        let shown = home_opens(&mut app, &f, &i);
+        assert!(!shown.contains(&Screen::Wipe));
+        assert!(!shown.contains(&Screen::Wlan));
+        assert!(shown.contains(&Screen::Mount));
+        // A name this build does not know leaves the rest showing.
+        app.state.tools_hidden = vec!["nope".to_string()];
+        app.refresh();
+        assert!(home_opens(&mut app, &f, &i).contains(&Screen::Wipe));
+        // All of them turned off: the card stays, with none of the tools.
+        app.state.tools_hidden = QuickTool::ALL.iter().map(|tool| tool.name().to_string()).collect();
+        app.refresh();
+        let shown = home_opens(&mut app, &f, &i);
+        for screen in [Screen::Wlan, Screen::Mount, Screen::Decrypt, Screen::Advanced, Screen::Settings, Screen::Wipe, Screen::DataApps] {
+            assert!(!shown.contains(&screen), "{screen:?} is turned off");
+        }
+        assert!(shown.contains(&Screen::Backup), "the action cards stay");
+    }
+
+    #[test]
+    fn a_switch_on_the_quick_tools_page_turns_a_tool_off_and_back_on() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Settings, W, H, PPD);
+        assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::QuickTools)), Vec::new());
+        assert_eq!(app.screen(), Screen::QuickTools);
+        assert!(app.state.tools_hidden.is_empty());
+        tap(&mut app, &f, &i, Action::Toggle(Switch::QuickTool(QuickTool::Mount)));
+        assert_eq!(app.state.tools_hidden, vec!["mount".to_string()]);
+        app.go_home();
+        let shown = home_opens(&mut app, &f, &i);
+        assert!(!shown.contains(&Screen::Mount));
+        assert!(shown.contains(&Screen::Settings));
+        tap(&mut app, &f, &i, Action::Open(Screen::Settings));
+        tap(&mut app, &f, &i, Action::Open(Screen::QuickTools));
+        tap(&mut app, &f, &i, Action::Toggle(Switch::QuickTool(QuickTool::Mount)));
+        assert!(app.state.tools_hidden.is_empty());
+        app.go_home();
+        assert!(home_opens(&mut app, &f, &i).contains(&Screen::Mount));
+    }
+
+    #[test]
+    fn the_quick_tools_turned_off_are_kept_in_the_settings_file() {
+        let mut state = State::default();
+        assert!(state.tools_hidden.is_empty(), "all of them show at first");
+        state.tools_hidden = vec!["wipe".to_string(), "wlan".to_string()];
+        let kept = Settings::of(&state);
+        assert_eq!(kept.tools_hidden, vec!["wipe".to_string(), "wlan".to_string()]);
+        let text = kept.text();
+        let back = Settings::read(&text).expect("the settings read back");
+        let mut into = State::default();
+        back.apply(&mut into);
+        assert_eq!(into.tools_hidden, vec!["wipe".to_string(), "wlan".to_string()]);
+        // A file written before the tools could be turned off shows them all.
+        let old = Settings::read("{}").expect("an empty file is the defaults");
+        let mut into = State::default();
+        old.apply(&mut into);
+        assert!(into.tools_hidden.is_empty());
+        // A name this build does not have is left out.
+        let odd = Settings { tools_hidden: vec!["wipe".to_string(), "nope".to_string()], ..Settings::default() };
+        let mut into = State::default();
+        odd.apply(&mut into);
+        assert_eq!(into.tools_hidden, vec!["wipe".to_string()]);
+    }
+
+    #[test]
+    fn the_default_theme_is_obsidian_and_one_tap_brings_it_back() {
+        assert_eq!(crate::theme::Kind::default(), crate::theme::Kind::Obsidian);
+        assert_eq!(crate::theme::Kind::ALL[0], crate::theme::Kind::Obsidian);
+        assert_eq!(State::default().theme, crate::theme::Kind::Obsidian);
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Theme, W, H, PPD);
+        let restore = Action::Theme(crate::theme::Kind::default());
+        let rows = app.frame(&f, &i).hits.iter().filter(|hit| hit.action == restore).count();
+        assert!(rows >= 2, "the default card and the restore row both lead back to it");
+        tap(&mut app, &f, &i, Action::Theme(crate::theme::Kind::Midnight));
+        tap(&mut app, &f, &i, Action::Accent(crate::theme::Accent::Purple));
+        app.state.follow_system = true;
+        app.state.night_theme = true;
+        assert_eq!(app.state.theme, crate::theme::Kind::Midnight);
+        tap(&mut app, &f, &i, restore);
+        assert_eq!(app.state.theme, crate::theme::Kind::Obsidian);
+        assert_eq!(app.state.accent, crate::theme::Accent::Theme);
+        assert!(!app.state.follow_system);
+        assert!(!app.state.night_theme);
+        assert!(app.state.dark);
     }
 }

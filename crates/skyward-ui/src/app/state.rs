@@ -62,6 +62,54 @@ impl ChargeMode {
     }
 }
 
+/// A tool on the home page's quick tools card. Each is kept in the settings
+/// by a short name, so a later version that lists them otherwise reads the
+/// ones turned off the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuickTool {
+    Wlan,
+    DualBoot,
+    Mount,
+    Decrypt,
+    Advanced,
+    Settings,
+    Wipe,
+    DataApps,
+}
+
+impl QuickTool {
+    /// Every tool, in the order the pages list them.
+    pub const ALL: [QuickTool; 8] = [
+        QuickTool::Wlan,
+        QuickTool::DualBoot,
+        QuickTool::Mount,
+        QuickTool::Decrypt,
+        QuickTool::Advanced,
+        QuickTool::Settings,
+        QuickTool::Wipe,
+        QuickTool::DataApps,
+    ];
+
+    /// The name the settings keep it by.
+    pub fn name(self) -> &'static str {
+        match self {
+            QuickTool::Wlan => "wlan",
+            QuickTool::DualBoot => "dual_boot",
+            QuickTool::Mount => "mount",
+            QuickTool::Decrypt => "decrypt",
+            QuickTool::Advanced => "advanced",
+            QuickTool::Settings => "settings",
+            QuickTool::Wipe => "wipe",
+            QuickTool::DataApps => "dataapps",
+        }
+    }
+
+    /// The tool a settings file names, where it names one this build has.
+    pub fn named(name: &str) -> Option<QuickTool> {
+        QuickTool::ALL.into_iter().find(|tool| tool.name() == name)
+    }
+}
+
 /// Choices the pages show and the user changes, and where installing
 /// stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,6 +132,10 @@ pub struct State {
     pub night_theme: bool,
     /// Wallpaper behind the home page: 0 none, 1 ridge, 2 orbit, 3 dots.
     pub wallpaper: u8,
+    /// The quick tools turned off in the settings, by the name
+    /// [`QuickTool::name`] gives them: they stay off the home page's card.
+    /// Empty shows them all.
+    pub tools_hidden: Vec<String>,
     /// The screen's brightness, as a share of the panel's normal maximum.
     pub brightness: f32,
     /// How long the screen stays on with nothing touched, by its place in
@@ -432,6 +484,7 @@ impl Default for State {
             accent: crate::theme::Accent::Theme,
             night_theme: false,
             wallpaper: 0,
+            tools_hidden: Vec::new(),
             brightness: START_BRIGHTNESS,
             // Two minutes.
             screen_off: 3,

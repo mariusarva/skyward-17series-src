@@ -602,6 +602,7 @@ remove = "Trượt để gỡ"
 
 keep_lock = "Slide to keep it"
 [page]
+quick_tools = "Quick tools"
 wallpaper = "Hình nền"
 tools = "Công cụ"
 home = "Trang chủ"
@@ -1769,6 +1770,8 @@ none = "Tắt"
 other_root = "Hãy khôi phục image boot của trình quản lý root kia trước; cả hai không thể cùng tồn tại."
 
 [theme]
+default = "Default"
+reset = "Restore default theme"
 obsidian = "Obsidian"
 graphite = "Graphite"
 midnight = "Midnight"
@@ -1805,3 +1808,6 @@ uninstall = "Uninstall"
 ask = "Uninstall {name}? Its data goes with it."
 waiting = "Reading the apps…"
 
+[quick_tools]
+note = "Turned off tools stay off the home page's card. Tap a switch to bring one back."
+empty = "All quick tools are hidden. Turn them back on under Settings, Quick tools."

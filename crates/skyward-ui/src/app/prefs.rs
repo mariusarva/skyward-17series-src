@@ -71,6 +71,8 @@ pub enum Switch {
     KeepSystems,
     /// Fetch the latest KernelSU release for the next install.
     KernelSuOnline,
+    /// Show this quick tool on the home page, or leave it out.
+    QuickTool(crate::app::QuickTool),
 }
 
 /// Which root manager patches the new slot after an install. Only one may

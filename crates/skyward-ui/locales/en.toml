@@ -689,6 +689,7 @@ remove = "Slide to remove"
 # titles.
 keep_lock = "Slide to keep it"
 [page]
+quick_tools = "Quick tools"
 wallpaper = "Wallpaper"
 tools = "Tools"
 home = "Home"
@@ -2014,6 +2015,8 @@ none = "Off"
 other_root = "Restore the other root manager's boot image first; both cannot stay installed."
 
 [theme]
+default = "Default"
+reset = "Restore default theme"
 obsidian = "Obsidian"
 graphite = "Graphite"
 midnight = "Midnight"
@@ -2050,3 +2053,6 @@ uninstall = "Uninstall"
 ask = "Uninstall {name}? Its data goes with it."
 waiting = "Reading the apps…"
 
+[quick_tools]
+note = "Turned off tools stay off the home page's card. Tap a switch to bring one back."
+empty = "All quick tools are hidden. Turn them back on under Settings, Quick tools."

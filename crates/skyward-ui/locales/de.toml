@@ -602,6 +602,7 @@ remove = "Zum Entfernen schieben"
 
 keep_lock = "Slide to keep it"
 [page]
+quick_tools = "Quick tools"
 wallpaper = "Hintergrundbild"
 tools = "Werkzeuge"
 home = "Startseite"
@@ -1769,6 +1770,8 @@ none = "Aus"
 other_root = "Stelle zuerst das Boot-Image des anderen Root-Managers wieder her; beide können nicht zusammen bestehen."
 
 [theme]
+default = "Default"
+reset = "Restore default theme"
 obsidian = "Obsidian"
 graphite = "Graphite"
 midnight = "Midnight"
@@ -1805,3 +1808,6 @@ uninstall = "Uninstall"
 ask = "Uninstall {name}? Its data goes with it."
 waiting = "Reading the apps…"
 
+[quick_tools]
+note = "Turned off tools stay off the home page's card. Tap a switch to bring one back."
+empty = "All quick tools are hidden. Turn them back on under Settings, Quick tools."

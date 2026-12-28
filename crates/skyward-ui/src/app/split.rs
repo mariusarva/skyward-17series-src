@@ -60,7 +60,8 @@ pub(super) fn sidebar_section(screen: Screen, of_restore: bool) -> Option<Screen
         | Screen::TimeZones(_)
         | Screen::TimeFormat
         | Screen::AodDate
-        | Screen::SkywardUpdate => Some(Screen::Settings),
+        | Screen::SkywardUpdate
+        | Screen::QuickTools => Some(Screen::Settings),
         Screen::Reboot => Some(Screen::Reboot),
         Screen::Home | Screen::Search | Screen::Fastboot | Screen::CantStart | Screen::Unhandled => None,
     }

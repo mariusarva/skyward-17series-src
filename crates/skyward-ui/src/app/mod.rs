@@ -217,6 +217,8 @@ pub enum Screen {
     SkywardUpdate,
     /// The theme the pages are drawn in, and every one this build has.
     Theme,
+    /// The quick tools of the home page, each turned on or off.
+    QuickTools,
     Wallpaper,
     /// Skyward's own licence.
     License,
