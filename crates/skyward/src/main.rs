@@ -700,7 +700,25 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
         .map(|steps| keys::programs(steps).iter().map(|program| program.path.clone()).collect())
         .unwrap_or_default();
     let serves = found.as_ref().ok().and_then(|found| found.steps.as_ref().ok()).is_some_and(|steps| keys::serves_elements(steps));
-    let services: Vec<Started> = services.into_iter().filter(|program| keys::keep_config_service(&program.service.path, &key_paths, serves)).collect();
+    // A program is kept once, by the file name it is known by: the
+    // configuration may name the same program from two folders, as it names
+    // qseecomd in /sbin and the keys' steps name it in /vendor/bin, and a
+    // second copy cannot have the same devices.
+    let mut seen_names: Vec<String> = Vec::new();
+    let mut kept: Vec<Started> = Vec::new();
+    for program in services {
+        if !keys::keep_config_service(&program.service.path, &key_paths, serves) {
+            continue;
+        }
+        let name = keys::program_name(&program.service.path);
+        if seen_names.contains(&name) {
+            skyward_sys::kmsg(&format!("{}: another program of the same name is already kept", program.service.path))?;
+            continue;
+        }
+        seen_names.push(name);
+        kept.push(program);
+    }
+    let services = kept;
     // The drivers ask for their firmware by name, and the kernel looks only
     // in folders of its own unless told to pass on what it does not find
     // there to ueventd, which looks in the recovery's firmware folders.

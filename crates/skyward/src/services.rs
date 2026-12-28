@@ -24,7 +24,10 @@ use std::time::{Duration, Instant};
 /// time: a program this recovery cannot run as it starts it would otherwise
 /// cost a start every second, and write a line a second in the kernel log and
 /// in the phone's own.
-const RESTART_DELAY: Duration = Duration::from_secs(1);
+/// How long after starting a program that ends again counts as ending at
+/// once: qseecomd exits with status 255 a little over a second after it is
+/// started, so a window of a second let it start again for ever.
+const RESTART_DELAY: Duration = Duration::from_secs(10);
 const RESTART_WAITS: [Duration; 5] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
@@ -472,6 +475,27 @@ fn ready(s: &Service) -> Result<()> {
 /// second for as long as the recovery is up.
 const RESTARTS: u32 = 5;
 
+/// How many quick exits a program has been given, counted by its file name:
+/// the same program named by two paths, as the configuration names
+/// `/sbin/qseecomd` and the keys' steps name `/vendor/bin/qseecomd`, shares
+/// one count and one end.
+fn quick_exits() -> &'static std::sync::Mutex<HashMap<String, u32>> {
+    static COUNTS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, u32>>> = std::sync::OnceLock::new();
+    COUNTS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn count_quick_exit(name: &str) -> u32 {
+    let mut counts = quick_exits().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let count = counts.entry(name.to_string()).or_insert(0);
+    *count += 1;
+    *count
+}
+
+fn clear_quick_exits(name: &str) {
+    let mut counts = quick_exits().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    counts.remove(name);
+}
+
 /// How long a program that ended sooner than it could have been ready waits
 /// before it is started again, by how many times it has done so: `None` once
 /// it has done so `RESTARTS` times and is left alone, with one line in the
@@ -485,7 +509,6 @@ fn restart_wait(rapid: u32) -> Option<Duration> {
 
 fn supervise(s: &Service, who: &Credentials, given: &Given) {
     let name = Path::new(&s.path).file_name().map_or_else(|| s.path.clone(), |n| n.to_string_lossy().into_owned());
-    let mut rapid = 0u32;
     loop {
         let started = Instant::now();
         let ended = match running(&s.path) {
@@ -505,14 +528,15 @@ fn supervise(s: &Service, who: &Credentials, given: &Given) {
             if let Some(pid) = running_named(&name) {
                 let _ = skyward_sys::kmsg(&format!("{}: left its child running as pid {pid}", s.path));
                 let _ = wait_for(pid);
-                rapid = 0;
+                clear_quick_exits(&name);
                 continue;
             }
             // It ends sooner than it could have been ready: something this
             // recovery gives it is not what it wants, and starting it at the
             // same pace again only costs the phone. The wait grows, and it
-            // is left alone after a few tries.
-            rapid += 1;
+            // is left alone after a few tries; the count is kept by the
+            // program's file name, so two paths to it share one end.
+            let rapid = count_quick_exit(&name);
             match restart_wait(rapid) {
                 Some(wait) => thread::sleep(wait),
                 None => {
@@ -521,7 +545,7 @@ fn supervise(s: &Service, who: &Credentials, given: &Given) {
                 }
             }
         } else {
-            rapid = 0;
+            clear_quick_exits(&name);
         }
     }
 }
@@ -537,6 +561,18 @@ mod tests {
         assert_eq!(restart_wait(5), Some(Duration::from_secs(30)));
         assert_eq!(restart_wait(6), None, "left alone after five quick exits are started again");
         assert_eq!(restart_wait(99), None);
+    }
+
+    #[test]
+    fn quick_exits_are_counted_by_the_programs_file_name() {
+        clear_quick_exits("qseecomd");
+        assert_eq!(count_quick_exit("qseecomd"), 1);
+        assert_eq!(count_quick_exit("qseecomd"), 2, "the same program named from another folder shares one count");
+        assert_eq!(count_quick_exit("se_omapi"), 1, "another program keeps a count of its own");
+        clear_quick_exits("qseecomd");
+        assert_eq!(count_quick_exit("qseecomd"), 1, "a program that ran a while starts its count again");
+        clear_quick_exits("qseecomd");
+        clear_quick_exits("se_omapi");
     }
 }
 

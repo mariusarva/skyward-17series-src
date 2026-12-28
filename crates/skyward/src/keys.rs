@@ -111,14 +111,21 @@ pub fn omapi_clash(path: &str, serves_elements: bool) -> bool {
     serves_elements && Path::new(path).file_name().is_some_and(|name| name.to_string_lossy() == "se_omapi")
 }
 
+/// The file name a program is known by, whichever folder it is named from:
+/// `/sbin/qseecomd` and `/vendor/bin/qseecomd` are the same program.
+pub fn program_name(path: &str) -> String {
+    Path::new(path).file_name().map_or_else(|| path.to_string(), |name| name.to_string_lossy().into_owned())
+}
+
 /// Whether the configuration's program is the recovery's to start: not where
-/// the phone's keys start the same program by the same path, as qseecomd and
-/// the secure element's service are named by both, and not where it is the
+/// the phone's keys start the same program by the same file name, as qseecomd
+/// and the secure element's service are named by both, and not where it is the
 /// phone's se_omapi and the recovery serves that service itself. A second
 /// copy cannot have the same devices or service name, and a program the
 /// service directory turns away ends at once and is started again.
 pub fn keep_config_service(path: &str, started_by_keys: &[String], serves_elements: bool) -> bool {
-    !omapi_clash(path, serves_elements) && !started_by_keys.iter().any(|started| started == path)
+    !omapi_clash(path, serves_elements)
+        && !started_by_keys.iter().any(|started| program_name(started) == program_name(path))
 }
 
 /// How long a driver may take to have its node made once its module is
@@ -208,6 +215,7 @@ mod tests {
         assert!(!keep_config_service("/sbin/se_omapi", &key_paths, true));
         assert!(keep_config_service("/sbin/se_omapi", &[], false));
         assert!(!keep_config_service("/sbin/qseecomd", &key_paths, false), "a program the keys' steps start is not started twice by the configuration");
+        assert!(!keep_config_service("/sbin/qseecomd", &["/vendor/bin/qseecomd".to_string()], false), "the same program named from another folder is still the same program");
         assert!(keep_config_service("/sbin/android.hardware.boot-service.qti", &key_paths, true));
     }
 }
