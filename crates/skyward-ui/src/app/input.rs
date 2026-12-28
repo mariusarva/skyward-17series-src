@@ -44,9 +44,33 @@ impl App {
     }
 
     pub fn touch(&mut self, mut ev: Touch, f: &Fonts, now: u64) -> Vec<Effect> {
-        // A finger on the dark panel lights nothing, as on the phone's own
-        // system, where the power key lights it.
+        // A finger on the dark panel brings up the always-on screen; two
+        // taps close together in space and time light the panel itself, as
+        // on the phone's own system. Either can be turned off in the
+        // settings.
         if !self.display_on {
+            match ev {
+                Touch::Down(_, x, y) => self.dark_touch = Some((Tap { x, y }, now)),
+                Touch::Move(_, x, y) => {
+                    let moved = self.dark_touch.is_some_and(|(start, at)| {
+                        let slop = Tap::SLOP * self.w as f32;
+                        now.saturating_sub(at) > Tap::MAX_MS || (x - start.x).abs() > slop || (y - start.y).abs() > slop
+                    });
+                    if moved {
+                        self.dark_touch = None;
+                        self.dark_last_tap = None;
+                    }
+                }
+                Touch::Up(_) => {
+                    if let Some((tap, at)) = self.dark_touch.take() {
+                        if now.saturating_sub(at) <= Tap::MAX_MS {
+                            self.dark_tap(now, tap.x, tap.y);
+                        } else {
+                            self.dark_last_tap = None;
+                        }
+                    }
+                }
+            }
             return Vec::new();
         }
         let finger = ev.finger();
@@ -182,6 +206,50 @@ impl App {
                 } else {
                     None
                 };
+                // The quick panel: open, it takes every touch; pulled down
+                // from the top edge, it comes out.
+                if !self.split_active() {
+                    if self.shade > 0.5 {
+                        if let Some(hit) = self.shade_hits.iter().find(|h| h.rect.contains(x, y)).copied() {
+                            match hit.action {
+                                Action::Slider(_) => {
+                                    let travel = (hit.rect.w - hit.rect.h).max(1.0);
+                                    self.state.brightness =
+                                        ((x - hit.rect.x - hit.rect.h / 2.0) / travel).clamp(MIN_BRIGHTNESS, 1.0);
+                                    self.drag = Drag::ShadeSlider { track: hit.rect };
+                                    self.finger = Some(finger);
+                                    self.dirty = true;
+                                }
+                                action => {
+                                    let keep = matches!(action, Action::Toggle(_) | Action::Torch);
+                                    fx = self.act(action, now);
+                                    if !keep {
+                                        self.shade = 0.0;
+                                        self.shade_hits.clear();
+                                        self.refresh();
+                                    }
+                                }
+                            }
+                            return fx;
+                        }
+                        // Below the panel a touch puts it back; on the panel
+                        // itself, pulling up does.
+                        if y > crate::pages::shade_height(&t) {
+                            self.shade = 0.0;
+                            self.shade_hits.clear();
+                            self.refresh();
+                        } else {
+                            self.drag = Drag::Shade { start: y, from: 1.0 };
+                            self.finger = Some(finger);
+                        }
+                        return fx;
+                    }
+                    if y <= m.status_cy + m.dp(14.0) {
+                        self.drag = Drag::Shade { start: y, from: 0.0 };
+                        self.finger = Some(finger);
+                        return fx;
+                    }
+                }
                 // The first page has nothing to go back to: its edges are
                 // like the rest of it.
                 let at_edge = side.filter(|_| self.can_edge_back());
@@ -351,6 +419,20 @@ impl App {
                     self.drag = Drag::Edge { start, from_left, armed: ready, x, cy };
                     self.dirty = true;
                 }
+                Drag::Shade { start, from } => {
+                    let h = crate::pages::shade_height(&t);
+                    self.shade = (from + (y - start) / h).clamp(0.0, 1.0);
+                    self.drag = Drag::Shade { start, from };
+                    self.dirty = true;
+                    self.layer = None;
+                }
+                Drag::ShadeSlider { track } => {
+                    let travel = (track.w - track.h).max(1.0);
+                    self.state.brightness = ((x - track.x - track.h / 2.0) / travel).clamp(MIN_BRIGHTNESS, 1.0);
+                    self.drag = Drag::ShadeSlider { track };
+                    self.dirty = true;
+                    self.layer = None;
+                }
                 Drag::Slider(which, track) => {
                     self.set_slider(&t, which, track, x);
                     fx.extend(self.slider_feedback(which, now, false));
@@ -393,6 +475,15 @@ impl App {
                 }
             }
             Touch::Up(_) => match std::mem::replace(&mut self.drag, Drag::Idle) {
+                Drag::Shade { .. } => {
+                    self.shade = if self.shade > 0.35 { 1.0 } else { 0.0 };
+                    if self.shade == 0.0 {
+                        self.shade_hits.clear();
+                    }
+                    self.dirty = true;
+                    self.layer = None;
+                }
+                Drag::ShadeSlider { .. } => {}
                 // A tap on the editor's text, the mark that scrolls it
                 // included, puts the cursor there.
                 Drag::Press { x, y, action: None | Some(Action::Edit(EditPart::Thumb)), .. } if self.screen() == Screen::Editor => {
@@ -488,10 +579,16 @@ impl App {
         let dock = fr.dock.as_ref().map(|d| (d, self.h as f32 - d.canvas.h as f32));
         let on_dock = dock.filter(|&(_, top)| y >= top);
         let button = fr.buttons().map(|(place, _, a)| (a, widgets::button_rect(t, place))).find(|(_, r)| r.contains(x, y));
+        let tool = fr.tools.iter().enumerate().find_map(|(i, (_, action))| {
+            let r = widgets::tool_rect(t, i, fr.tools.len());
+            r.contains(x, y).then_some((*action, r))
+        });
         if fr.back && back.contains(x, y) {
             Some((Action::Back, back))
         } else if let Some(button) = button {
             Some(button)
+        } else if let Some(tool) = tool {
+            Some(tool)
         } else if let Some((d, top)) = on_dock {
             d.hits.iter().find(|h| h.rect.contains(x, y - top)).map(|h| (h.action, Rect { y: h.rect.y + top, ..h.rect }))
         } else if let Some((p, top)) = on_strip {
@@ -528,6 +625,42 @@ impl App {
         if scroll::let_row_go(&mut self.row_press, &mut self.row_art, now) {
             self.dirty = true;
         }
+    }
+
+    /// A completed tap on the dark panel or the always-on screen: the second
+    /// of two taps that land near each other, soon enough, lights the panel,
+    /// as the phone's own double tap does. The first brings up the always-on
+    /// screen, where that is wanted, and starts the count.
+    fn dark_tap(&mut self, now: u64, x: f32, y: f32) {
+        let tap = Tap { x, y };
+        let doubled =
+            self.dark_last_tap.filter(|(first, at)| now.saturating_sub(*at) <= Tap::WINDOW_MS && first.doubles(&tap, self.w as f32));
+        match doubled {
+            Some(_) => {
+                self.dark_last_tap = None;
+                if self.state.wake_tap {
+                    self.wake(now);
+                }
+            }
+            None => {
+                self.dark_last_tap = Some((tap, now));
+                if self.aod.is_none() && self.state.aod_tap {
+                    self.aod = Some(now);
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+
+    /// The touch controller reported its own double tap: it lights a dark
+    /// panel when the setting allows, and never acts like the power key on
+    /// a panel already lit.
+    pub fn gesture_wake(&mut self, now: u64) -> Vec<Effect> {
+        if self.state.wake_tap && !self.display_on {
+            self.wake(now);
+            self.drag = Drag::Waking;
+        }
+        Vec::new()
     }
 
     /// No touchscreen answers: the keys work the pages, their light shown
@@ -729,8 +862,11 @@ impl App {
     pub(super) fn paint_knob(&mut self, t: &Theme, f: &Fonts, which: Confirm, track: Rect) {
         let (label, danger) = pages::confirm_label(which, &self.state);
         if let Some(fr) = self.frame.as_mut() {
-            fr.canvas.fill_rect(track.x, track.y, track.w, track.h, t.pal.bg);
-            widgets::confirm(&mut fr.canvas, t, f, track.y, label, danger, self.state.confirm);
+            // The caption above the track is part of what has to be cleared
+            // and drawn again, or the knob's repaint lands a line too low.
+            let cap = widgets::confirm_caption(t);
+            fr.canvas.fill_rect(track.x, track.y - cap, track.w, track.h + cap, t.pal.bg);
+            widgets::confirm(&mut fr.canvas, t, f, track.y - cap, label, danger, self.state.confirm);
         }
         self.layer = None;
     }
@@ -822,18 +958,18 @@ mod tests {
         let (bx, by) = widgets::back_rect(&t).centre();
         let around = Rect::new(cx - r, cy - r, r * 2.0, r * 2.0);
         app.compose(&mut c, &f, &i, "12:00", 5000);
-        assert_eq!(grey_at(&c, cx + r * 0.6, cy), t.pal.bg.r);
+        assert_eq!(grey_at(&c, cx + r * 0.6, cy), 248, "the chip stays behind the `<` at the top of a page");
         assert_eq!(darkest(&c, around), 0);
         app.touch(Touch::Down(0, bx, by), &f, 6000);
         app.compose(&mut c, &f, &i, "12:00", 6000);
-        let disc = over(t.pal.button_press, t.pal.bg).r;
+        let disc = over(t.pal.button_press, Rgba::rgb(248, 248, 248)).r;
         assert_eq!(grey_at(&c, cx + r * 0.6, cy), disc, "darker at once");
         let arrow = darkest(&c, around);
         assert!(arrow.abs_diff(85) <= 2, "the stock `<` held down is 85, not {arrow}");
         // A finger moving off lets it go.
         app.touch(Touch::Move(0, bx, by + t.m.dp(40.0)), &f, 6050);
         app.compose(&mut c, &f, &i, "12:00", 6050);
-        assert_eq!(grey_at(&c, cx + r * 0.6, cy), t.pal.bg.r);
+        assert_eq!(grey_at(&c, cx + r * 0.6, cy), 248, "the chip comes back when the finger leaves");
         app.touch(Touch::Up(0), &f, 6100);
         assert_eq!(app.screen(), Screen::Mount);
 

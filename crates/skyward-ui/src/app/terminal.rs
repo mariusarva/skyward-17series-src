@@ -111,6 +111,7 @@ mod tests {
     fn the_terminal_sends_every_key_to_its_shell() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Settings, W, H, PPD);
+        app.state.vibrate = false;
         assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::Terminal)), vec![Effect::StartShell("/".into())], "the page asks for a shell the first time");
         let (rows, cols) = app.term_size(&f);
         assert!(rows >= 20 && cols >= 40, "a screen of {rows} rows by {cols}");
@@ -129,29 +130,16 @@ mod tests {
     }
 
     #[test]
-    fn the_file_managers_button_opens_the_terminal_in_the_folder_shown() {
-        let (f, i) = (fonts(), info());
-        let mut app = App::new(Screen::Files, W, H, PPD);
-        app.set_files("/sdcard/Download".into(), Ok(vec![entry("a.txt", FileKind::File)]), 0);
-        assert_eq!(app.frame(&f, &i).button, Some((widgets::Glyph::Terminal, Action::TerminalHere)));
-        assert_eq!(tap_button(&mut app, &f, &i, 0), vec![Effect::StartShell("/sdcard/Download".into())], "a shell starts there");
-        assert_eq!(app.screen(), Screen::Terminal);
-        let (rows, cols) = app.term_size(&f);
-        app.term_started(rows, cols);
-        app.term_ended(TermEnd::Exited(0));
-        assert_eq!(tap(&mut app, &f, &i, Action::Type(Cap::Enter)), vec![Effect::StartShell("/sdcard/Download".into())], "Enter starts it again there");
-        app.term_started(rows, cols);
-        tap_back(&mut app, &f, &i, 0);
-        app.set_files("/data/adb".into(), Ok(Vec::new()), 0);
-        assert_eq!(tap_button(&mut app, &f, &i, 0), vec![Effect::ShellTo("/data/adb".into())], "the shell running goes there");
-        assert_eq!(app.screen(), Screen::Terminal);
-    }
-
-    #[test]
     fn the_bars_round_button_darkens_under_a_finger_on_the_frames_drawn() {
         let (f, i) = (fonts(), info());
-        let mut app = App::new(Screen::Files, W, H, PPD);
-        app.set_files("/data/adb".into(), Ok(vec![entry("a.txt", FileKind::File)]), LISTED);
+        let mut app = App::new(Screen::Editor, W, H, PPD);
+        app.text_opened(&f, "/data/adb/a.txt".into(), Ok(Some(b"a".to_vec())), 0);
+        app.state
+            .editor
+            .as_mut()
+            .expect("the editor page shows a file")
+            .insert('b');
+        app.refresh();
         let t = app.theme();
         let (cx, cy, _) = widgets::button_disc(&t, 0);
         let k = (((cy - t.m.dp(5.0)) as u32 * W + (cx + t.m.dp(5.0)) as u32) * 4) as usize;

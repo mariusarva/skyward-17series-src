@@ -1,6 +1,7 @@
 //! Installing the other system from its package, switching between the
 //! systems on the phone, and taking the other system away again.
 
+use crate::health::Health;
 use crate::state::{State, Store};
 use crate::{Held, Named, Other, Overview};
 use skyward_block::area::HEADER;
@@ -54,6 +55,10 @@ pub fn overview(state: &State, installed: Named, changed: bool, held: Held) -> O
         other_starts: state.occupied.is_some(),
         changed,
         held,
+        // Both are read where the partition is: this is shared with the
+        // computer's builds, which have neither a data partition nor areas.
+        free: None,
+        health: Health::default(),
     }
 }
 
@@ -106,6 +111,25 @@ mod sys {
     /// The bytes free in the data partition's filesystem.
     pub fn free() -> Result<u64> {
         Ok(skyward_block::mount::space(data()).context("look at the room in the data partition")?.available)
+    }
+
+    /// What is wrong with the second system's places, if anything. An area
+    /// that is no longer where Skyward kept it, or no longer starts with the
+    /// header it wrote there, is one nothing can be started from — which is
+    /// worth saying on the page rather than finding out at the next switch.
+    pub fn health_now(state: &State) -> Health {
+        let mut problems = Vec::new();
+        if let Some(store) = &state.store {
+            if let Err(e) = store.area.check_header() {
+                problems.push(format!("the store of the boot images can't be read: {e:#}"));
+            }
+        }
+        if let Some(system) = &state.system {
+            if let Err(e) = system.root.check_header() {
+                problems.push(format!("{}'s root can't be read: {e:#}", system.name));
+            }
+        }
+        Health { problems }
     }
 
     /// The room for a root, in the data partition as it is now.

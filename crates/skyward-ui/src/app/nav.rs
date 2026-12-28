@@ -90,6 +90,13 @@ impl App {
     /// and in a place, until it reaches the place's top.
     pub(super) fn back(&mut self, now: u64) -> Vec<Effect> {
         let mut fx = Vec::new();
+        // The quick panel closes first, on the page it was pulled over.
+        if self.shade > 0.0 {
+            self.shade = 0.0;
+            self.shade_hits.clear();
+            self.refresh();
+            return fx;
+        }
         if self.split_active() && self.stack.len() <= 2 {
             if self.screen() == Screen::Search {
                 let prev = self.split.as_mut().and_then(|sp| sp.before_search.take()).unwrap_or(Screen::About);
@@ -107,6 +114,14 @@ impl App {
             return fx;
         }
         if self.stack.len() <= 1 {
+            if self.screen() == Screen::Files {
+                self.state.clip = None;
+                self.state.files_query.clear();
+                self.state.files_search = false;
+                *self.top_mut() = (Screen::Home, 0.0, Focus::Unset);
+                self.settle_page();
+                self.refresh();
+            }
             return fx;
         }
         let morph = !self.split_active() && self.screen() == Screen::Search && self.stack[self.stack.len() - 2].0 == Screen::Home;
@@ -137,7 +152,7 @@ impl App {
             // The module's page is gone with the module chosen: the list comes
             // back read afresh, as a switch may have changed what it says.
             Screen::Modules if left == Screen::ModuleInfo => {
-                self.state.module = None;
+                self.state.module_at = None;
                 fx.push(Effect::ReadModules);
             }
             _ => {}
@@ -165,6 +180,18 @@ impl App {
                 self.state.system_pick = None;
                 self.state.asking_delete = false;
             }
+            Screen::KernelSu => {
+                if self.state.kernel_su_job.as_ref().is_some_and(|j| j.outcome.is_none()) {
+                    self.say(l.pick(texts::kernel_su::BUSY), now);
+                    return false;
+                }
+            }
+            Screen::Magisk => {
+                if self.state.magisk_job.as_ref().is_some_and(|j| j.outcome.is_none()) {
+                    self.say(l.pick(texts::magisk::BUSY), now);
+                    return false;
+                }
+            }
             Screen::Files => {
                 // A list open over the folder closes first; then entries
                 // being ticked are let go, and the folder stays.
@@ -184,6 +211,8 @@ impl App {
                 self.state.clip = None;
                 self.state.ticked = None;
                 self.state.folder_menu = false;
+                self.state.files_query.clear();
+                self.state.files_search = false;
             }
             Screen::Choose(place) => {
                 if climb && let Some(up) = self.state.folder(Screen::Choose(place)).up() {
@@ -191,10 +220,23 @@ impl App {
                     return false;
                 }
             }
+            Screen::ChooseKo(place) => {
+                if let Some(up) = self.state.folder(Screen::ChooseKo(place)).up() {
+                    fx.push(Effect::ReadKoPlace(place, up));
+                    return false;
+                }
+            }
+            Screen::FileSearch => {
+                self.state.files_query.clear();
+                self.state.files.set_query("");
+                self.state.files_search = false;
+            }
             Screen::FileInfo => {
                 self.state.file = None;
                 self.state.asking_delete = false;
             }
+            Screen::ModuleInfo => self.state.module_at = None,
+            Screen::Modules => self.state.modules = None,
             // Going back from the editor first closes what is open over
             // its text, one thing at a time: the list under its round
             // button, the bar over the keyboard, then the keyboard. A file
@@ -365,6 +407,8 @@ impl App {
     pub(super) fn arrive_at(&mut self, s: Screen) -> Vec<Effect> {
         match s {
             Screen::Mount => vec![Effect::ReadMounts],
+            Screen::Advanced => vec![Effect::ReadKernelSu, Effect::ReadMagisk, Effect::ReadModules],
+            Screen::Root => vec![Effect::ReadKernelSu, Effect::ReadMagisk, Effect::ReadModules],
             Screen::Filesystems => vec![Effect::ReadFilesystems],
             // The modules are read each time the page opens, as the apps are:
             // one may have been switched or marked since, and a list read
@@ -379,6 +423,9 @@ impl App {
             Screen::DataApps => vec![Effect::ReadDataApps],
             Screen::Slot | Screen::Reboot => vec![Effect::ReadSlots],
             Screen::Systems => vec![Effect::ReadSystems],
+            Screen::KernelSu => vec![Effect::ReadKernelSu],
+            Screen::KernelSuKmi => vec![Effect::ReadKernelSu],
+            Screen::Magisk => vec![Effect::ReadMagisk],
             Screen::Restore => vec![self.find_backups()],
             // The wipe pages tell what wiping takes of the backups kept in
             // internal storage and of a second system, and how much each
@@ -389,11 +436,23 @@ impl App {
                 std::iter::once(self.find_backups()).chain(systems).chain(std::iter::once(measure)).collect()
             }
             Screen::Logs => vec![Effect::ReadLogSources],
-            Screen::Files => vec![Effect::ReadDir(self.state.files.path.clone())],
+            Screen::Files => {
+                self.state.files_query.clear();
+                self.state.files_search = false;
+                let path = if self.state.data.storage_open() { "/sdcard".into() } else { self.state.files.path.clone() };
+                vec![Effect::ReadDir(path)]
+            }
             Screen::Choose(place) if self.state.place_open(place) => vec![Effect::ReadPlace(place, self.state.folder(s).path.clone())],
+            Screen::ChooseKo(place) if self.state.place_open(place) => vec![Effect::ReadKoPlace(place, self.state.folder(s).path.clone())],
             Screen::Search => {
                 self.state.search.clear();
                 self.state.layer = Layer::Letters;
+                Vec::new()
+            }
+            Screen::FileSearch => {
+                self.state.files_query.clear();
+                self.state.files.set_query("");
+                self.state.files_search = true;
                 Vec::new()
             }
             Screen::Terminal => {
@@ -569,5 +628,22 @@ mod tests {
         let mut app = App::new(Screen::Reboot, W, H, PPD);
         tap(&mut app, &f, &i, Action::Open(Screen::Slot));
         assert_eq!(app.screen(), Screen::Slot);
+    }
+
+    #[test]
+    fn the_starting_page_shows_no_back_control() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Decrypt, W, H, PPD);
+        assert!(!app.frame(&f, &i).back, "the recovery starts on the decrypt page");
+        app.open(Screen::Settings);
+        assert!(app.frame(&f, &i).back, "a page opened over it goes back");
+    }
+
+    #[test]
+    fn settings_does_not_offer_the_install_chooser_as_a_usb_device() {
+        let (f, i) = (fonts(), info());
+        let mut app = opened(Screen::Settings, &f, &i);
+        let hits = &app.frame(&f, &i).hits;
+        assert!(!hits.iter().any(|h| h.action == Action::Open(Screen::Choose(Place::UsbDrive))));
     }
 }

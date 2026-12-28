@@ -253,6 +253,7 @@ pub fn steps(phone: &Phone, charging: bool, verifying: bool) -> Result<Vec<Step>
                     user: None,
                     groups: Vec::new(),
                     capabilities: Vec::new(),
+                    optional: false,
                 },
                 sockets: Vec::new(),
                 environment: Vec::new(),
@@ -468,6 +469,7 @@ fn started(phone: &Phone, program: &Program, ready: Ready, registers: Vec<String
         user: program.user.clone(),
         groups: program.groups.clone(),
         capabilities: program.capabilities.clone().unwrap_or_default(),
+        optional: false,
     };
     Started { service, sockets: program.sockets.clone(), environment: program.environment.clone(), anew: false }
 }

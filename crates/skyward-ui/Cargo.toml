@@ -19,6 +19,8 @@ deunicode = "1.6.2"
 # Turkish I, dotted and dotless, is not English's.
 icu_casemap = "2.4.0"
 icu_locale_core = { version = "2.4.0", features = ["alloc"] }
+# The Chinese lunar calendar, worked out rather than tabulated.
+calendrical_calculations = "0.2.0"
 # Which of its forms a text that differs by number takes in each language.
 icu_plurals = "2.4.0"
 # The recovery carries no time zone files, so the rules come built in.

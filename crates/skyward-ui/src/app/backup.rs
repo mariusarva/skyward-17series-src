@@ -331,7 +331,7 @@ mod tests {
         let mut app = opened(Screen::Backup, &f, &i);
         assert_eq!(app.state.backup, [true, true, false, false, true]);
         assert!(swipe(&mut app, &f, &i, Confirm::Backup).is_empty(), "internal storage waits for the data partition");
-        assert_eq!(app.deadline(0), Some(TOAST_MS), "and says so");
+        assert_eq!(toast_due(&app, 0), Some(TOAST_MS), "and says so");
         // The owner's files open first; another user's still wait.
         app.data_waiting(Some((10, Keys::Digits)));
         let first = Effect::Backup { parts: [true, true, false, false, true], place: Place::Storage, compress: false, verify: true, name: None, note: None };
@@ -421,7 +421,7 @@ mod tests {
         app.set_backups(vec![found(Place::Storage, 1_792_348_260, [false, false, true, true, false])]);
         tap(&mut app, &f, &i, Action::OpenBackup(0));
         assert!(swipe(&mut app, &f, &i, Confirm::Restore).is_empty());
-        assert_eq!(app.deadline(0), Some(TOAST_MS), "the page says to decrypt first");
+        assert_eq!(toast_due(&app, 0), Some(TOAST_MS), "the page says to decrypt first");
         tap(&mut app, &f, &i, Action::RestorePart(DATA_PART));
         assert!(swipe(&mut app, &f, &i, Confirm::Restore).is_empty(), "the users' own files wait for it as the data partition does");
         assert_eq!(toast(&app), Some("恢复 data 分区或内部存储需先完成「解密」"));

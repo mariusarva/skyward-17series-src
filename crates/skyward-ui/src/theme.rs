@@ -173,16 +173,23 @@ pub struct Theme {
     pub hero: Hero,
     pub m: Metrics,
     pub dark: bool,
+    /// Which theme this is, which the settings page marks as chosen.
+    pub kind: Kind,
 }
 
 impl Theme {
     /// `px_per_dp` is the panel density over 160, e.g. 3.0 at 480 dpi.
     pub fn light(w: u32, h: u32, px_per_dp: f32) -> Self {
-        Theme { pal: LIGHT, hero: LIGHT_HERO, m: metrics(w, h, px_per_dp), dark: false }
+        Theme::of(Kind::Dawn, w, h, px_per_dp)
     }
 
     pub fn dark(w: u32, h: u32, px_per_dp: f32) -> Self {
-        Theme { pal: DARK, hero: DARK_HERO, m: metrics(w, h, px_per_dp), dark: true }
+        Theme::of(Kind::Obsidian, w, h, px_per_dp)
+    }
+
+    /// The theme `kind` draws itself with, at this panel's size.
+    pub fn of(kind: Kind, w: u32, h: u32, px_per_dp: f32) -> Self {
+        Theme { pal: *kind.palette(), hero: *kind.hero(), m: metrics(w, h, px_per_dp), dark: kind.dark(), kind }
     }
 
     /// This theme with every card as it shows behind a row held down.
@@ -261,6 +268,81 @@ fn metrics(w: u32, h: u32, px_per_dp: f32) -> Metrics {
         status_bolt_right: dp(36.0),
         status_cy: dp(25.7),
         status_px: dp(14.1),
+    }
+}
+
+/// A colour chosen for the accent in place of the theme's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Accent {
+    /// The accent the theme itself gives.
+    #[default]
+    Theme,
+    Blue,
+    Green,
+    Purple,
+    Orange,
+    Pink,
+    Red,
+    Teal,
+    Gold,
+}
+
+impl Accent {
+    /// Every accent, the theme's own first.
+    pub const ALL: [Accent; 9] = [
+        Accent::Theme,
+        Accent::Blue,
+        Accent::Green,
+        Accent::Purple,
+        Accent::Orange,
+        Accent::Pink,
+        Accent::Red,
+        Accent::Teal,
+        Accent::Gold,
+    ];
+
+    /// The name the settings keep it by.
+    pub fn name(self) -> &'static str {
+        match self {
+            Accent::Theme => "theme",
+            Accent::Blue => "blue",
+            Accent::Green => "green",
+            Accent::Purple => "purple",
+            Accent::Orange => "orange",
+            Accent::Pink => "pink",
+            Accent::Red => "red",
+            Accent::Teal => "teal",
+            Accent::Gold => "gold",
+        }
+    }
+
+    /// The accent a settings file names, where it names one this build has.
+    pub fn from_name(name: &str) -> Option<Accent> {
+        Accent::ALL.into_iter().find(|accent| accent.name() == name)
+    }
+
+    /// The colour it paints the accent, on a dark or a light ground; none
+    /// for the theme's own accent.
+    pub fn color(self, dark: bool) -> Option<Rgba> {
+        Some(match (self, dark) {
+            (Accent::Theme, _) => return None,
+            (Accent::Blue, true) => Rgba::rgb(0x66, 0x9b, 0xff),
+            (Accent::Blue, false) => Rgba::rgb(0x3a, 0x66, 0xe6),
+            (Accent::Green, true) => Rgba::rgb(0x3d, 0xdc, 0x84),
+            (Accent::Green, false) => Rgba::rgb(0x16, 0x96, 0x54),
+            (Accent::Purple, true) => Rgba::rgb(0xa7, 0x8b, 0xfa),
+            (Accent::Purple, false) => Rgba::rgb(0x6d, 0x40, 0xd6),
+            (Accent::Orange, true) => Rgba::rgb(0xff, 0x9f, 0x43),
+            (Accent::Orange, false) => Rgba::rgb(0xe0, 0x68, 0x14),
+            (Accent::Pink, true) => Rgba::rgb(0xf4, 0x72, 0xb6),
+            (Accent::Pink, false) => Rgba::rgb(0xcc, 0x30, 0x78),
+            (Accent::Red, true) => Rgba::rgb(0xf8, 0x71, 0x71),
+            (Accent::Red, false) => Rgba::rgb(0xd6, 0x30, 0x30),
+            (Accent::Teal, true) => Rgba::rgb(0x2d, 0xd4, 0xbf),
+            (Accent::Teal, false) => Rgba::rgb(0x0d, 0x8a, 0x86),
+            (Accent::Gold, true) => Rgba::rgb(0xfa, 0xcc, 0x15),
+            (Accent::Gold, false) => Rgba::rgb(0xa1, 0x6e, 0x08),
+        })
     }
 }
 
@@ -363,6 +445,104 @@ const DARK: Palette = Palette {
     popup: Rgba::rgb(41, 41, 41),
     shadow: Rgba::rgb(0, 0, 0).with_alpha(77),
 };
+
+/// Black ground with a green accent: what the recovery starts in.
+const OBSIDIAN: Palette = Palette {
+    card: Rgba::rgb(26, 26, 28),
+    accent: Rgba::rgb(61, 220, 132),
+    // The green reads on black, so the text and the marks stay as DARK has
+    // them; only the accent and the cards differ.
+    ..DARK
+};
+
+/// The same ground a step lighter, with a blue accent.
+const GRAPHITE: Palette = Palette {
+    bg: Rgba::rgb(16, 16, 18),
+    card: Rgba::rgb(30, 30, 33),
+    text: Rgba::rgb(236, 237, 240),
+    subtitle: Rgba::rgb(132, 134, 142),
+    accent: Rgba::rgb(91, 141, 239),
+    track: Rgba::rgb(44, 44, 48),
+    switch_off: Rgba::rgb(56, 56, 60),
+    search: Rgba::rgb(30, 30, 33),
+    round: Rgba::rgb(44, 44, 47),
+    popup: Rgba::rgb(44, 44, 47),
+    updown: Rgba::rgb(56, 56, 60),
+    ..DARK
+};
+
+/// Black ground warmed toward brown, with an orange accent.
+const MIDNIGHT: Palette = Palette {
+    card: Rgba::rgb(24, 22, 20),
+    text: Rgba::rgb(245, 240, 235),
+    subtitle: Rgba::rgb(150, 142, 134),
+    accent: Rgba::rgb(255, 138, 61),
+    track: Rgba::rgb(44, 40, 36),
+    switch_off: Rgba::rgb(56, 52, 46),
+    search: Rgba::rgb(24, 22, 20),
+    round: Rgba::rgb(42, 38, 34),
+    popup: Rgba::rgb(42, 38, 34),
+    updown: Rgba::rgb(54, 50, 44),
+    ..DARK
+};
+
+/// A light ground with an indigo accent, for reading in daylight.
+const DAWN: Palette = Palette {
+    accent: Rgba::rgb(76, 111, 255),
+    ..LIGHT
+};
+
+/// The themes a phone may be given.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    /// Black ground, green accent: the one the recovery starts in.
+    #[default]
+    Obsidian,
+    Graphite,
+    Midnight,
+    Dawn,
+}
+
+impl Kind {
+    /// Every theme, in the order the settings page lists them.
+    pub const ALL: [Kind; 4] = [Kind::Obsidian, Kind::Graphite, Kind::Midnight, Kind::Dawn];
+
+    /// The name the settings keep it by, and the one the packer writes.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Obsidian => "obsidian",
+            Kind::Graphite => "graphite",
+            Kind::Midnight => "midnight",
+            Kind::Dawn => "dawn",
+        }
+    }
+
+    /// The theme a settings file names, where it names one this build has.
+    pub fn from_name(name: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    /// Whether its ground is dark, which the pages and the panel both ask.
+    pub fn dark(self) -> bool {
+        !matches!(self, Kind::Dawn)
+    }
+
+    pub fn palette(self) -> &'static Palette {
+        match self {
+            Kind::Obsidian => &OBSIDIAN,
+            Kind::Graphite => &GRAPHITE,
+            Kind::Midnight => &MIDNIGHT,
+            Kind::Dawn => &DAWN,
+        }
+    }
+
+    fn hero(self) -> &'static Hero {
+        match self.dark() {
+            true => &DARK_HERO,
+            false => &LIGHT_HERO,
+        }
+    }
+}
 
 // Sampled from the stock「我的设备」page: in light mode the cards are
 // the ordinary settings cards; in dark mode they are white at low opacity

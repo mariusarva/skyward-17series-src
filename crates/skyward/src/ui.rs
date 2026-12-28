@@ -2,15 +2,17 @@ use crate::backup;
 use crate::decrypt::{self, Decryptor};
 use crate::filework;
 use crate::haptics::Haptics;
-use crate::relabel;
 use crate::remember;
 use skyward_ui::app::dataapp;
 use skyward_crypto::user::Protector;
 use crate::input::{monotonic_ms, Event, Inputs};
 use crate::merge;
+use crate::modules;
 use crate::partwork;
 use crate::pty;
 use crate::readings::{Reading, Readings};
+use crate::relabel;
+use crate::root;
 use crate::secure;
 use crate::services;
 use crate::settings;
@@ -18,30 +20,30 @@ use crate::systems;
 use crate::updates;
 use crate::wipe::{self, Eraser, Measurer, Step};
 use crate::wlan;
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{Context, Result,anyhow, ensure};
 use skyward_block::fsck::Fixed;
+use skyward_block::usb::{self, Drive};
 use skyward_block::{fstab, mount, probe};
 use skyward_config::{DeviceConfig, Service};
 use skyward_crypto::data::{Closed, Opened};
 use skyward_crypto::refused::Refused;
+use skyward_files::Ownership;
 use skyward_install::asked::{self, Needs};
 use skyward_install::{Detach, Installer, Options};
-use skyward_sys::bcb::{self, Keeps, Work, REFORMATS};
-use skyward_sys::control::{Control, Request};
-use skyward_sys::Power;
-use skyward_files::Ownership;
-use skyward_block::usb::{self, Drive};
 use skyward_net::download::{self, Failure};
 use skyward_net::http::Servers;
 use skyward_net::release::{Installed, Release, Unanswered};
 use skyward_net::saved::SavedNetworks;
 use skyward_net::wlan::{Power as WlanPower, Stage as Joining, Wlan};
+use skyward_sys::Power;
+use skyward_sys::bcb::{self, Keeps, REFORMATS, Work};
+use skyward_sys::control::{Control, Request};
 use skyward_sys::sleep::{Sleeper, Slept};
 use skyward_sys::uevent;
 use skyward_systems::Who;
 use skyward_ui::app::{
     App, Asked, BackupAt, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, DownloadEnd, Effect, EraseStop, FileKind, FileOp,
-    FileRow, FileTask, FolderRefused, FsAction, FsRow, HapticScene, Have, Held, ItemEnd, ItemState, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log, LogSources,
+    FileRow, FileTask, FolderRefused, FsAction, FsRow, HapticScene, Have, Held, ItemEnd, ItemState, JobEnd, Keep, KernelSuEnd, Keys, LeftOut, LeftOutWhy, Log, LogSources,
     LogsTo, DataApp, Missing, ModuleRow, MountFailure, NotUnlocked, Part, PartKind, PartStop, Place, RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target,
     Touch, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS, INSTALL_UNFINISHED, USB_DRIVE,
 };
@@ -102,6 +104,11 @@ struct Backlight {
 
 impl Backlight {
     fn open() -> Result<Self> {
+        Self::open_named("panel0-backlight", "dsi_display0")
+    }
+
+    /// The panel's own backlight, named for a phone with a second panel.
+    fn open_named(name: &str, display: &str) -> Result<Self> {
         let mut dirs: Vec<PathBuf> = fs::read_dir("/sys/class/backlight")
             .context("read /sys/class/backlight")?
             .map(|e| e.map(|e| e.path()))
@@ -110,7 +117,7 @@ impl Backlight {
         // Qualcomm panels expose panel0-backlight; take it when present.
         let dir = dirs
             .iter()
-            .find(|d| d.file_name().is_some_and(|n| n == "panel0-backlight"))
+            .find(|d| d.file_name().is_some_and(|n| n == name))
             .or(dirs.first())
             .ok_or_else(|| anyhow!("no backlight device"))?
             .clone();
@@ -121,7 +128,7 @@ impl Backlight {
                 .parse()
                 .with_context(|| format!("parse {name}"))
         };
-        let top = normal_max(read("max_brightness")?)?;
+        let top = normal_max(read("max_brightness")?, display)?;
         let level = read("brightness")?;
         Ok(Backlight { path: dir.join("brightness"), top, level })
     }
@@ -158,9 +165,9 @@ const NORMAL_MAX: [(&str, &str); 3] = [
 /// Above it the panel runs in high brightness mode, which the stock system
 /// keeps for strong sunlight and its slider does not reach. The panel the
 /// display driver booted with gives that maximum in the device tree.
-fn normal_max(max: u32) -> Result<u32> {
-    let param = "/sys/module/msm_drm/parameters/dsi_display0";
-    let boot = fs::read_to_string(param).with_context(|| format!("read {param}"))?;
+fn normal_max(max: u32, display: &str) -> Result<u32> {
+    let param = format!("/sys/module/msm_drm/parameters/{display}");
+    let boot = fs::read_to_string(&param).with_context(|| format!("read {param}"))?;
     // The panel's node, then its configuration after a colon, as in
     // "qcom,mdss_dsi_m1_42_02_0a_dsc_cmd:"; the driver takes no name
     // without the colon either.
@@ -179,16 +186,29 @@ fn normal_max(max: u32) -> Result<u32> {
         let cell: [u8; 4] = bytes.as_slice().try_into().map_err(|_| anyhow!("{} is not one cell", path.display()))?;
         Ok(u32::from_be_bytes(cell))
     };
-    let (normal, full) = NORMAL_MAX
-        .iter()
-        .find(|(normal, _)| node.join(normal).exists())
-        .with_context(|| format!("panel {name} gives its normal maximum as none of {NORMAL_MAX:?}"))?;
+    // A panel that gives none of these, as the phones this tree builds for
+    // do — their nodes carry only qcom,mdss-dsi-bl-max-level — has no
+    // brightness range above the backlight's own: all of it is the normal
+    // maximum, and the slider spans it. This used to stop the recovery
+    // before it drew anything, which is a screen that stays black, so it is
+    // said in the kernel log instead and the whole range is taken.
+    let Some((normal, full)) = NORMAL_MAX.iter().find(|(normal, _)| node.join(normal).exists()) else {
+        skyward_sys::kmsg(&format!("panel {name} gives none of {NORMAL_MAX:?}; the backlight's whole range is its normal maximum"))?;
+        return Ok(max);
+    };
     let (normal, full) = (cell(normal)?, cell(full)?);
     ensure!(normal > 0 && normal <= full, "panel {name}: normal maximum {normal} out of {full}");
     Ok((f64::from(max) * f64::from(normal) / f64::from(full)).round() as u32)
 }
 
 /// Leave recovery for the chosen target.
+/// Put the WLAN away before the phone leaves the recovery.
+fn put_radio_away(wlan: &mut Option<wlan::Worker>) {
+    if let Some(worker) = wlan.take() {
+        worker.stop();
+    }
+}
+
 fn power(target: Target) -> Result<()> {
     skyward_sys::power(match target {
         Target::System => Power::System,
@@ -352,6 +372,13 @@ fn list(app: &mut App, folder: String) -> Result<()> {
 fn list_place(app: &mut App, place: Place, folder: String) -> Result<()> {
     let files = read_folder(&in_place(place, &folder)).map_err(|e| format!("{e:#}"));
     app.set_place(place, folder, files, unix_now()?);
+    Ok(())
+}
+
+/// The folder a `kernelsu.ko` is chosen in, with the modules it holds.
+fn list_ko_place(app: &mut App, place: Place, folder: String) -> Result<()> {
+    let files = read_folder(&in_place(place, &folder)).map_err(|e| format!("{e:#}"));
+    app.set_ko_place(place, folder, files, unix_now()?);
     Ok(())
 }
 
@@ -1027,6 +1054,49 @@ fn log_mounted(mounted: &Opened) -> Result<()> {
     skyward_sys::kmsg(&format!("{} holds {} at {}", mounted.mapped.display(), mounted.filesystem, skyward_crypto::data::MOUNT))
 }
 
+/// Whether the phone is shut, as its inner touch panel's driver reports it
+/// from the fold sensor it follows: "capfold_status: 1" open, "0" shut.
+fn shut_now() -> Option<bool> {
+    let nodes = fs::read_dir("/sys/devices/platform").ok()?;
+    for node in nodes.flatten() {
+        let name = node.file_name();
+        if !name.to_string_lossy().starts_with("synaptics_tcm") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(node.path().join("synaptics_tcm/capfold_status")) else { continue };
+        let Some(last) = text.split_whitespace().last() else { continue };
+        return Some(last.trim_end_matches(',') == "0");
+    }
+    None
+}
+
+/// Hand the cover screen's digitizer to the kernel once its panel is lit.
+/// Started while the inner panel is still on, the driver takes the panel
+/// going dark as a suspend of its own and leaves the controller in gesture
+/// mode; starting it on the closed phone leaves it in the state the open one
+/// would give it.
+fn load_cover_touch(cfg: &DeviceConfig) -> Result<()> {
+    if Path::new("/sys/module/goodix_core").is_dir() {
+        return Ok(());
+    }
+    let dirs = cfg.modules.sources.iter().map(|s| skyward_modules::source_dir(s)).collect::<Result<Vec<_>>>()?;
+    for path in skyward_modules::load(&dirs, &["goodix_core".to_string()])? {
+        skyward_sys::kmsg(&format!("loaded {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Hand the digitizer back as the phone opens, so that shutting it again
+/// starts the driver afresh instead of on top of the controller the closed
+/// phone left in gesture mode.
+fn unload_cover_touch() {
+    let Ok(name) = std::ffi::CString::new("goodix_core") else { return };
+    let rc = unsafe { libc::syscall(libc::SYS_delete_module, name.as_ptr(), 0 as libc::c_uint) };
+    if rc != 0 {
+        let _ = skyward_sys::kmsg("the cover digitizer stays loaded");
+    }
+}
+
 /// Show what the data partition still keeps closed: the first user whose
 /// own files wait on a screen lock they set themselves, with the control
 /// that lock is answered with, or nothing. Users whose credential the phone
@@ -1160,6 +1230,11 @@ fn set_slot(slot: skyward_vab::Slot) -> Result<skyward_vab::BootSlots, String> {
         skyward_systems::install::ensure_installed()?;
         let (binder, hardware) = (skyward_binder::driver::Binder::open()?, skyward_binder::driver::Binder::hardware()?);
         let control = skyward_vab::boot::BootControl::open(&binder, &hardware)?;
+        // Never leave the bootloader choosing a slot its boot control has
+        // marked unbootable: the next start would not find a system there.
+        let before = control.slots()?;
+        ensure!(before.active != slot, "slot {} already starts next", slot.letter());
+        ensure!(before.bootable[slot.number() as usize], "slot {} is marked unbootable, so it was not set active", slot.letter());
         control.set_active(slot)?;
         skyward_sys::kmsg(&format!("slot {} starts next", slot.letter()))?;
         control.slots()
@@ -1184,7 +1259,12 @@ fn detach(services: Vec<Service>) -> Detach {
 /// on a phone that has them, and checks a zip's signature before its
 /// install script runs.
 fn install_options(app: &App) -> Options {
-    Options { keep: app.state.keep_recovery && app.state.recovery_partitions, signed: app.state.check_signature }
+    // The switch alone decides. Whether the phone has recovery partitions to
+    // keep Skyward in is the install's own to find, from the partitions
+    // themselves, and it says in the kernel log what it found; a check here
+    // could only turn the switch off without a word, as it did whenever the
+    // links this page looks for were not the ones the phone has.
+    Options { keep: app.state.keep_recovery, signed: app.state.check_signature }
 }
 
 /// How often the WLAN page scans while it shows.
@@ -1203,7 +1283,7 @@ fn installed(cfg: &DeviceConfig, info: &skyward_info::DeviceInfo) -> Result<Inst
         device: prop("ro.product.mod_device")?,
         version: prop(&cfg.device.os_version_prop)?,
         android: prop("ro.build.version.release")?,
-        unlocked: skyward_block::boot_param("androidboot.flash.locked")?.as_deref() == Some("0"),
+        unlocked: info.boot.unlocked.unwrap_or(false),
     })
 }
 
@@ -1264,6 +1344,9 @@ fn job_end(end: filework::End) -> JobEnd {
 /// `kept` is what the settings file held as the recovery started.
 #[allow(clippy::too_many_arguments)]
 pub fn run(cfg: &DeviceConfig, programs: &[Service], font: &Path, mono: &Path, kept: Kept, request: bcb::Request, start: Screen, dump: Option<&Path>) -> Result<()> {
+    if cfg.display.cover_display {
+        skyward_sys::kmsg("the phone has a cover display; this recovery drives the inner panel only")?;
+    }
     let mut pages = Pages::open(cfg, programs, font, mono, kept, request, start, dump)?;
     pages.begin()?;
     // The phone sleeps while its screen is off and nothing needs it awake.
@@ -1271,8 +1354,36 @@ pub fn run(cfg: &DeviceConfig, programs: &[Service], font: &Path, mono: &Path, k
     // A uevent may be a charger or a computer attached or taken away: the
     // battery is read at once, and the phone stays awake until it is.
     let uevents = uevent::Listener::open()?;
+    // The touch controller's own double tap, where the phone's configuration
+    // names its common-data interface; it reports a wake with no coordinates.
+    let mut gesture = match cfg.touch.xiaomi_double_tap.as_ref().map(crate::touch::Gesture::open).transpose() {
+        Ok(gesture) => gesture,
+        Err(error) => {
+            skyward_sys::kmsg(&format!("native double tap unavailable: {error:#}"))?;
+            None
+        }
+    };
+    let mut said = None::<String>;
     loop {
-        pages.turn(&sleeper, &uevents)?;
+        if let Some(error) = gesture.as_mut().and_then(|native| native.set(pages.app.state.wake_tap).err()) {
+            skyward_sys::kmsg(&format!("native double tap failed: {error:#}"))?;
+            gesture.take();
+        }
+        // A turn that ends badly — a panel that will not take a commit, a
+        // frame that does not come — is told of and the loop goes on. The
+        // phone's own screen is the only way it can be told anything, and a
+        // recovery that has stopped drawing answers nothing at all.
+        match pages.turn(&sleeper, &uevents) {
+            Ok(()) => said = None,
+            Err(e) => {
+                let why = format!("{e:#}");
+                if said.as_deref() != Some(why.as_str()) {
+                    skyward_sys::kmsg(&format!("a turn of the screen ended: {why}"))?;
+                    said = Some(why);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
     }
 }
 
@@ -1305,6 +1416,19 @@ struct Pages<'a> {
     /// The vibration motor and the backlight, where each opened.
     haptics: Option<Haptics>,
     backlight: Option<Backlight>,
+    /// The cover screen's backlight, opened once; while the cover is shown it
+    /// is the active backlight.
+    cover_light: Option<Backlight>,
+    /// The phone's own surface, frame and backlight while the cover is shown.
+    inner: Option<(KmsSurface, Canvas, Option<Backlight>)>,
+    cover_shut: bool,
+    cover_broken: bool,
+    /// 0 while the phone's own screen shows the pages, 1 while the cover
+    /// does.
+    screen_which: usize,
+    /// The rear status display of a Xiaomi 18 Pro Max, opened beside the
+    /// front screen where the phone has one.
+    rear: Option<crate::rear::Rear>,
     keeper: Keeper,
     /// Keeps the file of the WLAN networks joined as the settings' is kept.
     networks: Keeper<SavedNetworks>,
@@ -1326,6 +1450,18 @@ struct Pages<'a> {
     /// Whether the panel's frame memory has been blacked out for an off
     /// panel; cleared once a real frame is shown again.
     blanked: bool,
+    /// Said once a click the motor turned down, and no more.
+    motor_refused: bool,
+    /// The folder served to the network while the WLAN is joined and the
+    /// user's storage is open.
+    serve: Option<crate::fileserve::Server>,
+    /// When serving was last tried, so a port that stays taken is not asked
+    /// for again on every turn.
+    serve_at: Option<Instant>,
+    /// Whether the phone slept and woke since the page was last shown: the
+    /// panel may never have gone fully off, so it comes back on as it was,
+    /// and the touch controller behind it needs its settings again.
+    woken: bool,
     /// When the panel gone dark began to rest.
     rested_at: Option<Instant>,
     /// Started for fastboot, the port goes to the phone's own fastbootd. The
@@ -1425,6 +1561,21 @@ struct Pages<'a> {
     /// Asking GitHub for Skyward's newest release, and updating to it.
     skyward_checker: Option<updates::Worker>,
     skyward_updater: Option<updates::Worker>,
+    /// Writing KernelSU into the current slot.
+    root_worker: Option<root::Worker>,
+    /// Writing Magisk into the current slot.
+    magisk_worker: Option<root::Worker>,
+    /// Installing a module's zip through the phone's root manager.
+    modules_worker: Option<modules::Worker>,
+    /// The install that asked for the new slot to be patched would have
+    /// left once it finished; it waits for the patch.
+    auto_root_leaves: bool,
+    /// Slots after the first that the same install wrote and the patch is
+    /// still to write root into.
+    auto_root_slots: Vec<skyward_vab::Slot>,
+    /// The root patches left the phone ready to go, but a merge it asked
+    /// for is still writing: the phone leaves once that is done.
+    merge_leaves: bool,
     /// The terminal page's shell, from when the page first asks for one.
     shell: Option<pty::Shell>,
     /// The USB drive plugged in, looked for each second.
@@ -1475,7 +1626,7 @@ impl<'a> Pages<'a> {
             surface.settle()?;
         }
         eprintln!("display {}", surface.describe());
-        let inputs = Inputs::open(w, h, cfg.touch.writes.clone())?;
+        let inputs = Inputs::open(w, h, cfg.touch.remapped_device.clone(), cfg.touch.transform, cfg.touch.writes.clone())?;
         let started = Instant::now();
         let control = Control::open()?;
         let haptics = match cfg.haptics.as_ref().map(Haptics::open).transpose() {
@@ -1493,6 +1644,17 @@ impl<'a> Pages<'a> {
                 missing.push(Missing::Brightness);
                 None
             }
+        };
+        let cover_light = if cfg.display.cover_display {
+            match Backlight::open_named("panel1-backlight", "dsi_display1") {
+                Ok(b) => Some(b),
+                Err(e) => {
+                    skyward_sys::kmsg(&format!("the cover screen has no backlight: {e:#}"))?;
+                    None
+                }
+            }
+        } else {
+            None
         };
         let first = match &request.work {
             Work::Fastboot => Screen::Fastboot,
@@ -1537,6 +1699,7 @@ impl<'a> Pages<'a> {
             }
         };
         app.take_settings(kept.held(), named);
+        app.set_system_dark(info.system_dark);
         for what in missing {
             app.started_without(what);
         }
@@ -1603,6 +1766,8 @@ impl<'a> Pages<'a> {
             }
         };
         app.state.phone_logs = cfg.wipe.logs.len();
+        app.state.avb_writable = cfg.avb.writable;
+        app.state.avb_verification_writable = cfg.avb.verification;
         // Skyward lives in a recovery partition of each slot where the phone
         // has them, and the install page then offers to keep it there. Such a
         // phone holds a second system where it also has boot and init_boot
@@ -1645,7 +1810,7 @@ impl<'a> Pages<'a> {
                 app.report(&format!("{e:#}"), monotonic_ms());
             }
         }
-        Ok(Pages {
+        let mut pages = Pages {
             cfg,
             programs,
             dump,
@@ -1662,6 +1827,12 @@ impl<'a> Pages<'a> {
             control,
             haptics,
             backlight,
+            cover_light,
+            inner: None,
+            cover_shut: false,
+            cover_broken: false,
+            screen_which: 0,
+            rear: None,
             keeper,
             networks,
             shown_clock: String::new(),
@@ -1672,6 +1843,10 @@ impl<'a> Pages<'a> {
             read_at,
             asked: None,
             blanked: false,
+            motor_refused: false,
+            serve: None,
+            serve_at: None,
+            woken: false,
             rested_at: None,
             fastboot,
             port_at,
@@ -1713,11 +1888,24 @@ impl<'a> Pages<'a> {
             downloader: None,
             skyward_checker: None,
             skyward_updater: None,
+            root_worker: None,
+            magisk_worker: None,
+            modules_worker: None,
+            auto_root_leaves: false,
+            auto_root_slots: Vec::new(),
+            merge_leaves: false,
             shell: None,
             plugged: None,
             seen: None,
             drive_at: Instant::now(),
-        })
+        };
+        if cfg.device.codename == "madrid" {
+            match crate::rear::Rear::open(&pages.surface) {
+                Ok(rear) => pages.rear = Some(rear),
+                Err(e) => eprintln!("madrid rear display unavailable: {e:#}"),
+            }
+        }
+        Ok(pages)
     }
 
     /// Keep the screen lock that opened the user's files for the starts that
@@ -1902,6 +2090,7 @@ impl<'a> Pages<'a> {
         let now = monotonic_ms();
         if self.leave_at.is_some_and(|at| now >= at) {
             self.leave_at = None;
+            put_radio_away(&mut self.wlan);
             power(self.leave)?;
         }
         if !self.touch_known && self.started.elapsed() >= TOUCH_WAIT {
@@ -1912,6 +2101,7 @@ impl<'a> Pages<'a> {
             }
         }
         self.tick(now)?;
+        self.switch_screens()?;
         self.take_readings(now)?;
         // In fastboot the page follows fastbootd and the cable each second.
         if self.fastboot && self.port_at.elapsed().as_secs() >= 1 {
@@ -1927,6 +2117,7 @@ impl<'a> Pages<'a> {
                 // The clock the pages count on stood still meanwhile, and
                 // the phone's secure hardware went on counting its wait.
                 Slept::Woke => {
+                    self.woken = true;
                     skyward_sys::kmsg("the phone slept and woke")?;
                     if let Data::Locked { user, .. } = self.app.state.data {
                         self.app.held_off(decrypt::held_off(user)?.unwrap_or(0), now);
@@ -1955,13 +2146,162 @@ impl<'a> Pages<'a> {
         self.systems_told(now)?;
         self.apps_told();
         self.wlan_told(now)?;
+        self.serve_files()?;
         self.keep_settings(now)?;
         self.updates_told(now)?;
         self.skyward_told(now)?;
+        self.root_told(now)?;
+        self.magisk_told(now)?;
+        self.modules_told(now);
         self.decrypt_told(now)?;
         self.shell_told()?;
         self.take_in(drive_told, now)?;
         self.offer_storage(now)
+    }
+
+    /// The vbmeta flags of the slot the phone runs from, as its header
+    /// holds them.
+    fn avb_status(&self) -> Result<skyward_ui::app::AvbStatus, String> {
+        let slot = skyward_vab::current_slot().map_err(|e| format!("{e:#}"))?.ok_or("not an A/B phone")?;
+        let suffix = if slot == skyward_vab::Slot::A { "_a" } else { "_b" };
+        let state = skyward_install::avb::read(Path::new(skyward_block::BY_NAME), suffix).map_err(|e| format!("{e:#}"))?;
+        let unlocked = self.info.boot.unlocked.unwrap_or(false);
+        let (verity, verification) = (state.verity_enabled(), state.verification_enabled());
+        Ok(skyward_ui::app::AvbStatus { partition: state.partition, verity, verification, unlocked })
+    }
+
+    /// Write the flags to both slots, as the AVB page asks, and read the
+    /// running slot back.
+    fn set_avb(&self, verity: bool, verification: bool) -> Result<skyward_ui::app::AvbStatus, String> {
+        let unlocked = self.info.boot.unlocked.unwrap_or(false);
+        if !unlocked {
+            return Err("the bootloader is locked; vbmeta is not written".into());
+        }
+        let dir = Path::new(skyward_block::BY_NAME);
+        skyward_install::avb::set_verity(dir, &["_a", "_b"], verity).map_err(|e| format!("{e:#}"))?;
+        skyward_install::avb::set_verification(dir, &["_a", "_b"], verification).map_err(|e| format!("{e:#}"))?;
+        skyward_sys::kmsg(&format!("vbmeta flags written on both slots: verity={verity}, verification={verification}"))
+            .map_err(|e| format!("{e:#}"))?;
+        self.avb_status()
+    }
+
+    /// Move the pages between the phone's own screen and the cover when the
+    /// phone is shut or opened. Only one panel is driven at a time: the
+    /// display processor will not take both.
+    fn switch_screens(&mut self) -> Result<()> {
+        if !self.cfg.display.cover_display {
+            return Ok(());
+        }
+        let Some(shut) = shut_now() else { return Ok(()) };
+        if shut == self.cover_shut {
+            return Ok(());
+        }
+        if shut {
+            if self.cover_broken {
+                return Ok(());
+            }
+            if let Some(backlight) = &mut self.backlight {
+                backlight.show(None)?;
+            }
+            self.surface.turn_off()?;
+            self.surface.settle()?;
+            let Some(light) = self.cover_light.take() else {
+                let _ = skyward_sys::kmsg("the cover screen has no backlight, so the cover is not driven");
+                self.cover_broken = true;
+                return Ok(());
+            };
+            let mut refused = None;
+            for attempt in 0..3 {
+                if attempt > 0 {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                match self.surface.open_again(1) {
+                    Ok(cover) => {
+                        let (cw, ch) = cover.size();
+                        if let Err(e) = load_cover_touch(self.cfg) {
+                            let _ = skyward_sys::kmsg(&format!("the cover digitizer is not loaded: {e:#}"));
+                        }
+                        self.inputs.cover_size(cw, ch);
+                        let inner_surface = std::mem::replace(&mut self.surface, cover);
+                        let inner_screen = std::mem::replace(&mut self.screen, Canvas::new(cw, ch));
+                        let inner_light = std::mem::replace(&mut self.backlight, Some(light));
+                        self.inner = Some((inner_surface, inner_screen, inner_light));
+                        self.cover_shut = true;
+                        self.cover_broken = false;
+                        self.screen_which = 1;
+                        self.blanked = false;
+                        self.rested_at = None;
+                        let scale = self.cfg.display.density as f32 / 160.0;
+                        self.app.resize(cw, ch, scale);
+                        self.app.refresh();
+                        return Ok(());
+                    }
+                    Err(e) => refused = Some(e),
+                }
+            }
+            if let Some(e) = refused {
+                let _ = skyward_sys::kmsg(&format!("the cover screen is not driven: {e:#}"));
+                self.cover_broken = true;
+            }
+            // The phone's own panel comes back with the next frame.
+            self.cover_light = Some(light);
+            return Ok(());
+        }
+        if let Some((surface, screen, light)) = self.inner.take() {
+            if let Some(backlight) = &mut self.backlight {
+                backlight.show(None)?;
+            }
+            self.surface.turn_off()?;
+            self.surface.settle()?;
+            unload_cover_touch();
+            self.inputs.cover_size(0, 0);
+            self.cover_light = std::mem::replace(&mut self.backlight, light);
+            self.surface = surface;
+            self.screen = screen;
+            self.cover_shut = false;
+            self.cover_broken = false;
+            self.screen_which = 0;
+            self.blanked = false;
+            self.rested_at = None;
+            let (iw, ih) = self.surface.size();
+            let scale = self.cfg.display.density as f32 / 160.0;
+            self.app.resize(iw, ih, scale);
+            self.app.refresh();
+        }
+        Ok(())
+    }
+
+    /// Serve the owner's shared storage over the WLAN, once the network is
+    /// joined and the storage is open, so a computer on the same network can
+    /// take a package or an image without a cable. The server is let go when
+    /// either goes.
+    fn serve_files(&mut self) -> Result<()> {
+        let ready = self.app.state.file_serve
+            && self.app.state.online()
+            && self.app.state.place_open(Place::Storage);
+        if !ready {
+            self.serve = None;
+            self.app.set_file_serve_url(None);
+            return Ok(());
+        }
+        let retry = self.serve_at.is_some_and(|at| at.elapsed() < Duration::from_secs(10));
+        if self.serve.is_none() && !retry {
+            match crate::fileserve::Server::start(PathBuf::from("/sdcard"), 8080) {
+                Ok(server) => {
+                    let url = server.url();
+                    skyward_sys::kmsg(&format!("the shared storage is served at {url}"))?;
+                    self.app.set_file_serve_url(Some(url));
+                    self.serve = Some(server);
+                    self.serve_at = None;
+                }
+                Err(e) => {
+                    self.app.set_file_serve_url(None);
+                    skyward_sys::kmsg(&format!("the shared storage is not served: {e:#}"))?;
+                    self.serve_at = Some(Instant::now());
+                }
+            }
+        }
+        Ok(())
     }
 
     /// What time passing asks for: the motor's clicks and ticks, what a key
@@ -2000,7 +2340,7 @@ impl<'a> Pages<'a> {
     fn take_readings(&mut self, now: u64) -> Result<()> {
         for reading in self.readings.taken() {
             match reading {
-                Reading::Battery(battery, at) => {
+                Reading::Battery(battery, temperatures, at) => {
                     if self.asked.is_some_and(|asked| at >= asked) {
                         self.asked = None;
                     }
@@ -2029,6 +2369,10 @@ impl<'a> Pages<'a> {
                             self.charge_read_at = now;
                         }
                     }
+                    if temperatures != self.info.temperatures {
+                        self.info.temperatures = temperatures;
+                        self.app.refresh();
+                    }
                 }
                 Reading::All(all, at) => {
                     if self.asked.is_some_and(|asked| at >= asked) {
@@ -2044,6 +2388,7 @@ impl<'a> Pages<'a> {
                     {
                         plug(&mut self.app, &self.info.battery, &all.battery, now)?;
                         self.info = all;
+                        self.app.set_system_dark(self.info.system_dark);
                         self.app.refresh();
                     }
                 }
@@ -2060,7 +2405,11 @@ impl<'a> Pages<'a> {
         let mut shown = false;
         if panel.is_some() {
             // A display turned off comes on again with a frame drawn for it.
-            if self.app.take_dirty() || !self.surface.is_on() {
+            // A phone that slept and woke comes back the same way even where
+            // the panel never went fully off: what the controller was told
+            // before it slept is gone.
+            let woke = std::mem::take(&mut self.woken) || !self.surface.is_on();
+            if self.app.take_dirty() || woke {
                 let t0 = Instant::now();
                 self.app.compose(&mut self.screen, &self.fonts, &self.info, &self.shown_clock, now);
                 self.surface.present(&self.screen)?;
@@ -2072,6 +2421,11 @@ impl<'a> Pages<'a> {
             }
             if self.blanked {
                 self.touch_resume = self.cfg.touch.resume_delay_ms.map(|ms| Instant::now() + Duration::from_millis(ms.into()));
+            }
+            // A controller that went dark with the panel takes its settings
+            // again once the panel is lit, and works from them only.
+            if woke || self.blanked {
+                self.inputs.rearm()?;
             }
             self.blanked = false;
             if self.touch_resume.is_some_and(|at| Instant::now() >= at) {
@@ -2108,6 +2462,12 @@ impl<'a> Pages<'a> {
             // refresh.
             self.surface.speed_up()?;
             self.rested_at = None;
+        } else if self.inputs.has_panel() {
+            // The panel stays on, showing black, so the touch controller
+            // keeps scanning: a touch on the dark panel is to bring up the
+            // always-on screen, and a resting panel rests its controller
+            // with it.
+            self.rested_at = None;
         } else if self.surface.is_on() {
             // With the backlight off, the panel rests, and the touch
             // controller following it stops drawing power.
@@ -2120,6 +2480,18 @@ impl<'a> Pages<'a> {
             // display processor feeding it stop drawing power.
             self.surface.turn_off()?;
             self.rested_at = None;
+        }
+        if let Some(mut rear) = self.rear.take() {
+            let now = crate::rear::RearNow {
+                clock: &self.shown_clock,
+                info: &self.info,
+                state: &self.app.state,
+                sideloading: self.sideloading,
+            };
+            match rear.update(&mut self.surface, panel.is_some(), &now, &self.fonts) {
+                Ok(()) => self.rear = Some(rear),
+                Err(e) => eprintln!("madrid rear display: {e:#}"),
+            }
         }
         Ok((panel.is_some(), shown))
     }
@@ -2193,6 +2565,15 @@ impl<'a> Pages<'a> {
         if let Some(u) = &self.skyward_updater {
             fds.push(u.fd());
         }
+        if let Some(r) = &self.root_worker {
+            fds.push(r.fd());
+        }
+        if let Some(r) = &self.magisk_worker {
+            fds.push(r.fd());
+        }
+        if let Some(m) = &self.modules_worker {
+            fds.push(m.fd());
+        }
         if let Some(s) = &self.systems_worker {
             fds.push(s.fd());
         }
@@ -2203,8 +2584,11 @@ impl<'a> Pages<'a> {
     /// Whether the phone may sleep. With the display off, it sleeps unless
     /// something needs it awake: work under way, fastboot or sideload, a
     /// restart on its way, a command running in the terminal, a network
-    /// being joined, the battery read after a uevent, or a computer on the
-    /// USB port, whose adb and file transfer stay up.
+    /// being joined, the battery read after a uevent, a computer on the
+    /// USB port, whose adb and file transfer stay up, or a touch panel,
+    /// whose touches on the dark panel bring up the always-on screen: its
+    /// input device carries no wakeup, so a suspended phone would never
+    /// hear them.
     fn may_sleep(&self) -> Result<bool> {
         let systems_busy = self.systems_worker.as_ref().is_some_and(systems::Worker::busy);
         let busy = self.installer.is_some()
@@ -2219,6 +2603,9 @@ impl<'a> Pages<'a> {
             || self.downloader.is_some()
             || self.skyward_checker.is_some()
             || self.skyward_updater.is_some()
+            || self.root_worker.is_some()
+            || self.magisk_worker.is_some()
+            || self.modules_worker.is_some()
             || systems_busy;
         let joining = self.app.state.wlan.as_ref().and_then(|w| w.joined.as_ref()).is_some_and(|j| matches!(j.stage, Joining::Joining | Joining::Addressing));
         let running = match &self.shell {
@@ -2226,6 +2613,7 @@ impl<'a> Pages<'a> {
             None => false,
         };
         Ok(self.surface.is_off()
+            && !self.inputs.has_panel()
             && !busy
             && !self.fastboot
             && !self.sideloading
@@ -2258,6 +2646,98 @@ impl<'a> Pages<'a> {
 /// What the work under way told since the last turn, each kind of work
 /// taken in by a method of its own.
 impl Pages<'_> {
+    /// An install finished and the Root setting asks for the new slot to
+    /// be patched: write the root already on the phone into that slot.
+    fn start_auto_root(&mut self, slot: skyward_vab::Slot, now: u64) -> Result<bool> {
+        if self.app.state.data != Data::Open {
+            return self.auto_root_skipped("the data partition is not open", now);
+        }
+        if self.installer.is_some() {
+            return self.auto_root_skipped("an installer is still running", now);
+        }
+        if self.root_worker.is_some() || self.magisk_worker.is_some() {
+            return self.auto_root_skipped("a root image is being written already", now);
+        }
+        match self.app.state.auto_root {
+            skyward_ui::app::AutoRoot::None => Ok(false),
+            skyward_ui::app::AutoRoot::KernelSu => {
+                if root::installed_root() != Some(root::InstalledRoot::KernelSu) {
+                    return self.auto_root_skipped("KernelSU is not the installed root", now);
+                }
+                let Some(kmi) = root::auto_kmi(&self.info) else {
+                    return self.auto_root_skipped("no KernelSU KMI is known", now);
+                };
+                let module = match root::auto_module() {
+                    Ok(module) => module,
+                    Err(why) => return self.auto_root_skipped(&why, now),
+                };
+                skyward_sys::kmsg(&format!("patching KernelSU {kmi} into slot {} after the install", slot.letter()))?;
+                self.app.kernel_su_started();
+                self.root_worker = Some(root::Worker::start(root::Task::InstallKernelSu { kmi, slot: Some(slot), module })?);
+                Ok(true)
+            }
+            skyward_ui::app::AutoRoot::Magisk => {
+                if root::installed_root() != Some(root::InstalledRoot::Magisk) {
+                    return self.auto_root_skipped("Magisk is not the installed root", now);
+                }
+                skyward_sys::kmsg(&format!("patching Magisk into slot {} after the install", slot.letter()))?;
+                self.app.magisk_started();
+                self.magisk_worker = Some(root::Worker::start(root::Task::InstallMagisk { slot: Some(slot) })?);
+                Ok(true)
+            }
+        }
+    }
+
+    /// The install asked for the new slot to be patched, but this phone
+    /// cannot: say why, where the user is looking.
+    fn auto_root_skipped(&mut self, why: &str, now: u64) -> Result<bool> {
+        skyward_sys::kmsg(&format!("the new slot was not patched: {why}"))?;
+        self.app.root_failed(why, now);
+        Ok(false)
+    }
+
+    /// A slot's root image was written; patch the next slot the same
+    /// install wrote, or let the phone leave once neither is left.
+    fn auto_root_ended(&mut self, succeeded: bool, failure: Option<String>, now: u64) -> Result<()> {
+        if !std::mem::take(&mut self.auto_root_leaves) {
+            return Ok(());
+        }
+        if !succeeded {
+            self.auto_root_slots.clear();
+            self.merge_leaves = false;
+            if let Some(why) = failure {
+                self.app.root_failed(&why, now);
+            }
+            return Ok(());
+        }
+        if let Some(next) = self.auto_root_slots.first().copied() {
+            self.auto_root_slots.remove(0);
+            if self.start_auto_root(next, now)? {
+                self.auto_root_leaves = true;
+            } else {
+                self.auto_root_slots.clear();
+                self.leave_when_ready(now);
+            }
+        } else {
+            self.leave_when_ready(now);
+        }
+        Ok(())
+    }
+
+    /// The phone may leave once nothing else is writing: a merge the same
+    /// install asked for keeps it here until it ends.
+    fn leave_when_ready(&mut self, now: u64) {
+        if self.root_worker.is_some() || self.magisk_worker.is_some() {
+            self.auto_root_leaves = true;
+        } else if self.merger.is_some() {
+            self.merge_leaves = true;
+        } else if self.eraser.is_some() {
+            self.erase_leaves = true;
+        } else {
+            self.leave_at = Some(now + LEAVE_AFTER_MS);
+        }
+    }
+
     /// What the installer told: its page follows it, and its end starts
     /// what the package, the request or rescue asked for after it.
     fn installer_told(&mut self, now: u64) -> Result<()> {
@@ -2268,6 +2748,17 @@ impl Pages<'_> {
             let installed = matches!(ev, Told::Finished(Outcome::Installed { .. } | Outcome::Ran { .. }));
             let wipe_after = matches!(ev, Told::Finished(Outcome::Installed { wipe: true, .. }));
             let script_cache = matches!(ev, Told::Finished(Outcome::Ran { wipe_cache: true, .. }));
+            let merge_slot = match &ev {
+                Told::Finished(Outcome::Installed { slot, .. }) => Some(*slot),
+                _ => None,
+            };
+            let auto_slots = match &ev {
+                Told::Finished(Outcome::Installed { slot, wipe: false, .. }) => vec![*slot],
+                Told::Finished(Outcome::Flashed { partition, slots }) if matches!(partition.as_str(), "boot" | "init_boot") => {
+                    if slots.is_empty() { skyward_vab::current_slot()?.into_iter().collect() } else { slots.clone() }
+                }
+                _ => Vec::new(),
+            };
             // A second system installed is read for the pages to show.
             if matches!(ev, Told::Done(Outcome::SystemInstalled { .. }) | Told::Finished(Outcome::SystemInstalled { .. })) {
                 self.systems_worker.as_mut().context("a second system went in on a phone that cannot hold one")?.send(systems::Task::Read);
@@ -2302,13 +2793,62 @@ impl Pages<'_> {
                 if matches!(self.request.work, Work::Sideload { .. } | Work::Update(_) | Work::Rescue) {
                     self.done_with_request()?;
                 }
-                let (leaves, cache_after) = match &self.request.work {
+                let (mut leaves, cache_after) = match &self.request.work {
                     Work::Sideload { auto_reboot } => (*auto_reboot, script_cache),
                     Work::Update(update) => (installed, script_cache || (installed && update.wipe_cache)),
                     _ => (false, script_cache),
                 };
+                let leave_wanted = leaves;
+                let auto_root = match auto_slots.split_first() {
+                    Some((first, rest)) => {
+                        let started = self.start_auto_root(*first, now)?;
+                        if started {
+                            self.auto_root_slots = rest.to_vec();
+                        }
+                        started
+                    }
+                    None => false,
+                };
+                if auto_root {
+                    // The root write goes on before the phone leaves; the
+                    // patch's end asks to leave again.
+                    self.auto_root_leaves = leaves;
+                    leaves = false;
+                } else if self.root_worker.is_some() || self.magisk_worker.is_some() {
+                    // A boot image is being written: nothing may leave until
+                    // it is whole, whatever this install in the same breath
+                    // says.
+                    leaves = false;
+                }
                 if cache_after && !self.app.state.cache_partition {
                     skyward_sys::kmsg("the install asked for the cache partition to be erased, and the phone has none")?;
+                }
+                // An update whose snapshots are not merged cannot start:
+                // merge it here and now when the install page asks, before
+                // the phone is let go, whether the request would have left
+                // at once or not.
+                if let Some(slot) = merge_slot
+                    && self.app.state.merge_after
+                    && !wipe_after
+                    && self.merger.is_none()
+                {
+                    skyward_sys::kmsg(&format!("merging the update in slot {} after the install", slot.letter()))?;
+                    match merge::Merger::start(slot, true) {
+                        Ok(merger) => {
+                            self.merger = Some(merger);
+                            self.app.set_update(Standing::Merging(0.0));
+                            self.merge_leaves = leave_wanted;
+                            leaves = false;
+                        }
+                        Err(e) => {
+                            // Leaving now would leave the new slot
+                            // unmerged, which is a phone that cannot start.
+                            self.app.report(&skyward_ui::fmt::merge_failed(self.app.state.lang, &format!("{e:#}")), now);
+                            self.auto_root_leaves = false;
+                            self.erase_leaves = false;
+                            leaves = false;
+                        }
+                    }
                 }
                 if wipe_after {
                     ensure!(self.eraser.is_none(), "erasing is under way already");
@@ -2319,7 +2859,7 @@ impl Pages<'_> {
                     self.eraser = Some(parts_wipe(&mut self.app, vec![Step::Cache], &self.cfg.wipe.logs, false, None, false)?);
                     self.erase_leaves = leaves;
                 } else if leaves {
-                    self.leave_at = Some(now + LEAVE_AFTER_MS);
+                    self.leave_when_ready(now);
                 }
                 // Rescue asked to come back is told so in misc, as
                 // Android's own recovery tells it.
@@ -2327,6 +2867,7 @@ impl Pages<'_> {
                     if again {
                         bcb::write(&self.misc, &bcb::Bcb { command: "boot-rescue".into(), args: Vec::new() })?;
                     }
+                    put_radio_away(&mut self.wlan);
                     power(target)?;
                 }
             }
@@ -2339,6 +2880,7 @@ impl Pages<'_> {
     fn eraser_told(&mut self, now: u64) -> Result<()> {
         let told = self.eraser.as_ref().map(Eraser::events).unwrap_or_default();
         let mut erased = false;
+        let mut leaves = false;
         for ev in told {
             match ev {
                 // Rescue's page says only that erasing is under way.
@@ -2385,7 +2927,7 @@ impl Pages<'_> {
                         bcb::clear(&self.misc)?;
                     }
                     if done && self.erase_leaves {
-                        self.leave_at = Some(now + LEAVE_AFTER_MS);
+                        leaves = true;
                     }
                     // Users of a data partition erased whole have no
                     // files left to open.
@@ -2400,6 +2942,10 @@ impl Pages<'_> {
         if erased {
             self.eraser = None;
             self.metadata_remade()?;
+            if leaves {
+                self.erase_leaves = false;
+                self.leave_when_ready(now);
+            }
         }
         Ok(())
     }
@@ -2530,10 +3076,14 @@ impl Pages<'_> {
     fn merge_told(&mut self, now: u64) -> Result<()> {
         let Some(m) = &self.merger else { return Ok(()) };
         let slot = self.info.slot.context("only an A/B phone merges an update")?;
+        let mut merged = false;
         for ev in m.events() {
             match ev {
                 merge::Event::Looked(look) => {
                     eprintln!("merge {look:?}");
+                    if matches!(look, Merge::Done | Merge::NeedsReboot) {
+                        merged = true;
+                    }
                     self.app.set_update(match look {
                         Merge::Going(done) => Standing::Merging(done),
                         Merge::Done | Merge::NeedsReboot => Standing::Merged,
@@ -2555,6 +3105,19 @@ impl Pages<'_> {
             self.read_at = Instant::now();
             read_details(self.cfg, &mut self.info, &mut self.unread.details, &mut self.app)?;
             self.app.refresh();
+            if std::mem::take(&mut self.merge_leaves) {
+                // A merge that did not finish leaves the new slot unable to
+                // start; the phone stays here rather than restart into it,
+                // even where a root write of the same install is still to
+                // end.
+                if merged {
+                    self.leave_when_ready(now);
+                } else {
+                    self.auto_root_leaves = false;
+                    self.erase_leaves = false;
+                    skyward_sys::kmsg("the update is not merged, so the phone stays in the recovery")?;
+                }
+            }
         }
         Ok(())
     }
@@ -2595,6 +3158,7 @@ impl Pages<'_> {
                     }
                     self.switch_asked = false;
                     self.switched = true;
+                    put_radio_away(&mut self.wlan);
                     power(Target::System)?;
                 }
                 systems::Event::Failed(why) => {
@@ -2789,6 +3353,90 @@ impl Pages<'_> {
             self.skyward_updater = None;
         }
         Ok(())
+    }
+
+    /// What writing KernelSU told: its page follows the stages, and its end
+    /// is read again so the page shows what is now on the phone.
+    fn root_told(&mut self, now: u64) -> Result<()> {
+        let told = self.root_worker.as_ref().map(root::Worker::events).unwrap_or_default();
+        let mut ended = false;
+        let mut succeeded = false;
+        let mut failure = None;
+        for ev in told {
+            match ev {
+                root::Event::Stage(stage) => self.app.kernel_su_progress(stage),
+                root::Event::Fetched(version) => self.app.kernel_su_fetched(version, now),
+                root::Event::Fallback(why) => self.app.kernel_su_fallback(why, now),
+                root::Event::Ended(end) => {
+                    succeeded = !matches!(end, KernelSuEnd::Failed(_));
+                    if let KernelSuEnd::Failed(why) = &end {
+                        failure = Some(why.clone());
+                    }
+                    skyward_sys::kmsg(&format!("writing KernelSU ended: {end:?}"))?;
+                    self.app.kernel_su_ended(end, now);
+                    ended = true;
+                }
+            }
+        }
+        if ended {
+            self.root_worker = None;
+            self.app.set_kernel_su(root::status(&self.info));
+            self.auto_root_ended(succeeded, failure, now)?;
+        }
+        Ok(())
+    }
+
+    /// What writing Magisk told: its page follows the stages, and its end is
+    /// read again so the page shows what is now on the phone.
+    fn magisk_told(&mut self, now: u64) -> Result<()> {
+        let told = self.magisk_worker.as_ref().map(root::Worker::events).unwrap_or_default();
+        let mut ended = false;
+        let mut succeeded = false;
+        let mut failure = None;
+        for ev in told {
+            match ev {
+                root::Event::Stage(stage) => self.app.magisk_progress(stage),
+                root::Event::Fetched(_) | root::Event::Fallback(_) => {}
+                root::Event::Ended(end) => {
+                    succeeded = !matches!(end, KernelSuEnd::Failed(_));
+                    if let KernelSuEnd::Failed(why) = &end {
+                        failure = Some(why.clone());
+                    }
+                    skyward_sys::kmsg(&format!("writing Magisk ended: {end:?}"))?;
+                    self.app.magisk_ended(end, now);
+                    ended = true;
+                }
+            }
+        }
+        if ended {
+            self.magisk_worker = None;
+            self.app.set_magisk(root::magisk_status(&self.info));
+            self.auto_root_ended(succeeded, failure, now)?;
+        }
+        Ok(())
+    }
+
+    /// A module zip installed through the phone's root manager; the page
+    /// is read again so it shows where the module waits.
+    fn modules_told(&mut self, now: u64) {
+        let told = self.modules_worker.as_ref().map(modules::Worker::events).unwrap_or_default();
+        let mut ended = false;
+        for ev in told {
+            match ev {
+                modules::Event::Ended(Ok(manager)) => {
+                    self.app.module_installed(&manager, now);
+                    ended = true;
+                }
+                modules::Event::Ended(Err(why)) => {
+                    self.app.report(&why, now);
+                    ended = true;
+                }
+            }
+        }
+        if ended {
+            self.modules_worker = None;
+            self.app.set_modules(modules::read());
+        }
     }
 
     /// How opening the data partition, or a user's own files in it, ended.
@@ -2997,17 +3645,35 @@ impl Pages<'_> {
                     skyward_sys::kmsg(&format!("asked on the recovery socket: {asked:?}"))?;
                     answer(asked, self.fastboot)
                 }
-                Incoming::Input(Event::Touch(t, at)) => {
-                    // A finger lands on the page as it now stands: one that
-                    // what came in before it changed is drawn first, so the
-                    // finger finds the control under it.
-                    if self.app.display_on() && matches!(t, Touch::Down(..)) {
-                        self.app.frame(&self.fonts, &self.info);
+                Incoming::Input(Event::Touch(t, at, which)) => {
+                    if which == 2 {
+                        if matches!(t, Touch::Down(..)) {
+                            if let Some(rear) = &mut self.rear {
+                                rear.tap();
+                            }
+                        }
+                        Vec::new()
+                    } else if which == self.screen_which {
+                        // A finger lands on the page as it now stands: one that
+                        // what came in before it changed is drawn first, so the
+                        // finger finds the control under it.
+                        if self.app.display_on() && matches!(t, Touch::Down(..)) {
+                            self.app.frame(&self.fonts, &self.info);
+                        }
+                        self.app.touch(t, &self.fonts, at)
+                    } else {
+                        Vec::new()
                     }
-                    self.app.touch(t, &self.fonts, at)
                 }
                 Incoming::Input(Event::Key(k, true)) => self.app.key(k, now),
                 Incoming::Input(Event::Key(k, false)) => self.app.key_up(k, now),
+                Incoming::Input(Event::Wake) => self.app.gesture_wake(now),
+                Incoming::Input(Event::RearWake) => {
+                    if let Some(rear) = &mut self.rear {
+                        rear.tap();
+                    }
+                    self.app.gesture_wake(now)
+                }
             };
             self.carry_out(effects, now)?;
         }
@@ -3062,12 +3728,39 @@ impl Pages<'_> {
                 self.app.charging(charging);
             }
             Effect::Reboot(target) => {
+                // Leaving while a merge or a boot image write is under way
+                // is what leaves the phone unable to start.
+                if self.merger.is_some() {
+                    self.app.report_merging(now);
+                    return Ok(Vec::new());
+                }
+                if self.root_worker.is_some() {
+                    self.app.report_kernel_su_busy(now);
+                    return Ok(Vec::new());
+                }
+                if self.magisk_worker.is_some() {
+                    self.app.report_magisk_busy(now);
+                    return Ok(Vec::new());
+                }
                 self.done_with_request()?;
+                put_radio_away(&mut self.wlan);
                 power(target)?
             }
             Effect::Dismiss => self.done_with_request()?,
-            Effect::FactoryReset { keep, systems } => self.reset(keep, systems, now)?,
-            Effect::Wipe(chosen) => self.wipe(chosen, now)?,
+            Effect::FactoryReset { keep, systems } => {
+                if self.merger.is_some() {
+                    self.app.report_merging(now);
+                } else {
+                    self.reset(keep, systems, now)?;
+                }
+            }
+            Effect::Wipe(chosen) => {
+                if self.merger.is_some() {
+                    self.app.report_merging(now);
+                } else {
+                    self.wipe(chosen, now)?;
+                }
+            }
             Effect::MeasureWipe => self.measure_wipe()?,
             Effect::Install => self.installer.as_ref().context("no installer holds an update")?.install(),
             Effect::StartShell(folder) => self.start_shell(&folder, now)?,
@@ -3113,7 +3806,6 @@ impl Pages<'_> {
             }
             Effect::Cancel => self.cancel_install(now)?,
             Effect::ReadMounts => self.app.set_mounts(self.mounts()),
-            Effect::ReadModules => self.app.set_modules(read_modules()),
             // Reading every APK on the phone takes seconds, so it happens on
             // a thread of its own: the page shows at once, and the rows come
             // in when the list is read.
@@ -3176,19 +3868,75 @@ impl Pages<'_> {
                 //// just removed instead of reading and parsing all APKs again.
                 self.app.remove_app(&package);
             }
-            Effect::ModuleSwitch(id, on) => {
-                if let Err(e) = switch_module(&id, on) {
-                    skyward_sys::kmsg(&format!("module {id} is not switched: {e}"))?;
-                }
-                self.app.set_modules(read_modules());
-            }
-            Effect::ModuleRemove(id, on) => {
-                if let Err(e) = mark_module_remove(&id, on) {
-                    skyward_sys::kmsg(&format!("module {id} is not marked: {e}"))?;
-                }
-                self.app.set_modules(read_modules());
-            }
             Effect::ReadSlots => self.app.set_boot_slots(read_slots()),
+            Effect::ReadAvb => self.app.set_avb(self.avb_status()),
+            Effect::ReadKernelSu => self.app.set_kernel_su(root::status(&self.info)),
+            Effect::InstallKernelSu { kmi, module } => {
+                ensure!(self.root_worker.is_none(), "KernelSU is being written already");
+                ensure!(self.magisk_worker.is_none(), "Magisk is being written already");
+                ensure!(self.installer.is_none(), "an installer is running already");
+                ensure!(self.systems_worker.as_ref().is_none_or(|w| !systems::Worker::busy(w)), "the second system is being written");
+                skyward_sys::kmsg(&format!("writing KernelSU {kmi} into the current slot"))?;
+                self.root_worker = Some(root::Worker::start(root::Task::InstallKernelSu { kmi, slot: None, module })?);
+            }
+            Effect::InstallKernelSuLatest { kmi, module } => {
+                ensure!(self.root_worker.is_none(), "KernelSU is being written already");
+                ensure!(self.magisk_worker.is_none(), "Magisk is being written already");
+                ensure!(self.installer.is_none(), "an installer is running already");
+                ensure!(self.systems_worker.as_ref().is_none_or(|w| !systems::Worker::busy(w)), "the second system is being written");
+                skyward_sys::kmsg(&format!("fetching and writing the latest KernelSU {kmi} into the current slot"))?;
+                let servers = self.servers.clone();
+                self.root_worker = Some(root::Worker::start(root::Task::InstallKernelSuLatest { kmi, slot: None, servers, module })?);
+            }
+            Effect::RestoreKernelSu => {
+                ensure!(self.root_worker.is_none(), "KernelSU is being written already");
+                ensure!(self.magisk_worker.is_none(), "Magisk is being written already");
+                ensure!(self.installer.is_none(), "an installer is running already");
+                ensure!(self.systems_worker.as_ref().is_none_or(|w| !systems::Worker::busy(w)), "the second system is being written");
+                skyward_sys::kmsg("restoring the stock boot image KernelSU replaced")?;
+                self.root_worker = Some(root::Worker::start(root::Task::RestoreKernelSu)?);
+            }
+            Effect::ReadMagisk => self.app.set_magisk(root::magisk_status(&self.info)),
+            Effect::InstallMagisk => {
+                ensure!(self.magisk_worker.is_none(), "Magisk is being written already");
+                ensure!(self.root_worker.is_none(), "KernelSU is being written already");
+                ensure!(self.installer.is_none(), "an installer is running already");
+                ensure!(self.systems_worker.as_ref().is_none_or(|w| !systems::Worker::busy(w)), "the second system is being written");
+                skyward_sys::kmsg("writing Magisk into the current slot")?;
+                self.magisk_worker = Some(root::Worker::start(root::Task::InstallMagisk { slot: None })?);
+            }
+            Effect::RestoreMagisk => {
+                ensure!(self.magisk_worker.is_none(), "Magisk is being written already");
+                ensure!(self.root_worker.is_none(), "KernelSU is being written already");
+                ensure!(self.installer.is_none(), "an installer is running already");
+                ensure!(self.systems_worker.as_ref().is_none_or(|w| !systems::Worker::busy(w)), "the second system is being written");
+                skyward_sys::kmsg("restoring the stock boot image Magisk replaced")?;
+                self.magisk_worker = Some(root::Worker::start(root::Task::RestoreMagisk)?);
+            }
+            Effect::ReadModules => self.app.set_modules(modules::read()),
+            Effect::ModuleSwitch { id, on } => {
+                ensure!(self.modules_worker.is_none(), "a module is being installed already");
+                if let Err(e) = modules::switch(&id, on) {
+                    skyward_sys::kmsg(&format!("module {id} is not switched: {e:#}"))?;
+                    self.app.report(&format!("{e:#}"), now);
+                }
+                self.app.set_modules(modules::read());
+            }
+            Effect::ModuleRemove { id, on } => {
+                ensure!(self.modules_worker.is_none(), "a module is being installed already");
+                if let Err(e) = modules::remove(&id, on) {
+                    skyward_sys::kmsg(&format!("module {id} is not marked: {e:#}"))?;
+                    self.app.report(&format!("{e:#}"), now);
+                }
+                self.app.set_modules(modules::read());
+            }
+            Effect::ModuleInstall { path } => {
+                ensure!(self.modules_worker.is_none(), "a module is being installed already");
+                ensure!(self.app.state.data != Data::Closed, "the data partition is not open");
+                skyward_sys::kmsg(&format!("installing {path} as a module"))?;
+                self.modules_worker = Some(modules::Worker::start(path)?);
+            }
+            Effect::SetAvb { verity, verification } => self.app.avb_changed(self.set_avb(verity, verification), now),
             Effect::SetSlot(slot) => self.app.slot_switched(set_slot(slot), now),
             Effect::ReadSystems => self.systems()?.send(systems::Task::Read),
             // An install still under way may yet write the boot
@@ -3243,10 +3991,12 @@ impl Pages<'_> {
             }
             Effect::ReadDir(folder) => list(&mut self.app, folder)?,
             Effect::ReadPlace(place, folder) => list_place(&mut self.app, place, folder)?,
+            Effect::ReadKoPlace(place, folder) => list_ko_place(&mut self.app, place, folder)?,
             Effect::Paste { op, paths, into, clash } => self.paste(op, paths, into, clash, now)?,
             Effect::Delete(paths) => {
                 ensure!(self.worker.is_none(), "work on files is under way already");
-                self.worker = Some(filework::Worker::start(filework::Task::Delete { paths: paths.iter().map(PathBuf::from).collect() })?);
+                let froms: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+                self.worker = Some(filework::Worker::start(filework::Task::Delete { paths: froms })?);
                 self.app.file_job_started(FileTask::Delete { paths });
             }
             Effect::StopJob => self.worker.as_ref().context("there is no work on files to stop")?.stop(),
@@ -3284,6 +4034,7 @@ impl Pages<'_> {
                 self.merger = Some(merge::Merger::start(slot, true)?);
             }
             Effect::Wlan(on) => wlan_worker(&self.wlan)?.send(if on { wlan::Command::On } else { wlan::Command::Off }),
+            Effect::Torch(on) => Self::torch(on)?,
             Effect::ScanWlan => {
                 self.scanned_at = Instant::now();
                 wlan_worker(&self.wlan)?.send(wlan::Command::Scan);
@@ -3610,6 +4361,35 @@ impl Pages<'_> {
         Ok(())
     }
 
+/// Turn the torch on or off: the white flash LED's brightness, at its full
+/// current while on.
+fn torch(on: bool) -> Result<()> {
+    let leds = std::path::Path::new("/sys/class/leds");
+    let named = leds.join("white:flash-1");
+    let chosen = if named.join("brightness").exists() {
+        Some(named)
+    } else {
+        std::fs::read_dir(leds).ok().and_then(|entries| {
+            entries.flatten().map(|entry| entry.path()).find(|path| {
+                let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                (name.contains("flash") || name.contains("torch")) && path.join("brightness").exists()
+            })
+        })
+    }
+    .context("this phone's torch LED is not there")?;
+    let level = if on {
+        std::fs::read_to_string(chosen.join("max_brightness"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(255)
+    } else {
+        0
+    };
+    std::fs::write(chosen.join("brightness"), level.to_string())
+        .with_context(|| format!("set the torch LED {}", chosen.display()))?;
+    Ok(())
+}
+
     /// Give the data partition's files the labels the installed system's
     /// rules give them. Rules kept on a partition that is not mounted are
     /// the page's to report, with what to do first.
@@ -3858,81 +4638,6 @@ mod tests {
         let one = export_logs(&[Log::Kernel], &device, &into.join("one"), &TimeZone::UTC).unwrap();
         assert_eq!(names_in(&one), ["device.txt", "kernel.log"], "only what is chosen, with the phone's details");
         fs::remove_dir_all(&into).unwrap();
-    }
-}
-
-/// The modules the phone's own system loads: KernelSU and Magisk keep them the
-/// same way — a folder each under `/data/adb/modules` with a `module.prop`
-/// inside, a `disable` file when it is switched off and a `remove` file when it
-/// is to go at the next start.
-fn read_modules() -> Result<Vec<ModuleRow>, String> {
-    const DIR: &str = "/data/adb/modules";
-    let list = match std::fs::read_dir(DIR) {
-        Ok(list) => list,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("{DIR} is not read: {e}")),
-    };
-    let mut out = Vec::new();
-    for entry in list.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let id = entry.file_name().to_string_lossy().into_owned();
-        let prop = std::fs::read_to_string(path.join("module.prop")).unwrap_or_default();
-        if prop.trim().is_empty() {
-            continue;
-        }
-        let field = |name: &str| {
-            let key = format!("{name}=");
-            prop.lines().find_map(|line| line.trim().strip_prefix(&key).map(|v| v.trim().to_string())).unwrap_or_default()
-        };
-        let (name, version, author) = (field("name"), field("version"), field("author"));
-        let note = match (version.is_empty(), author.is_empty()) {
-            (true, true) => String::new(),
-            (false, true) => version,
-            (true, false) => author,
-            (false, false) => format!("{version} · {author}"),
-        };
-        out.push(ModuleRow {
-            id: id.clone(),
-            name: if name.is_empty() { id } else { name },
-            note,
-            about: field("description"),
-            enabled: !path.join("disable").exists(),
-            removing: path.join("remove").exists(),
-        });
-    }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    Ok(out)
-}
-
-/// Switch the module in `id` on or off: `disable` inside its folder is what the
-/// phone's own system reads.
-fn switch_module(id: &str, on: bool) -> std::io::Result<()> {
-    let flag = std::path::Path::new("/data/adb/modules").join(id).join("disable");
-    match on {
-        true => match std::fs::remove_file(&flag) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
-        },
-        false => std::fs::write(&flag, b""),
-    }
-}
-
-/// Mark the module in `id` to be removed at the next start, or take the mark
-/// off: KernelSU and Magisk both read a `remove` file inside the module's
-/// folder.
-fn mark_module_remove(id: &str, on: bool) -> std::io::Result<()> {
-    let flag = std::path::Path::new("/data/adb/modules").join(id).join("remove");
-    match on {
-        true => std::fs::write(&flag, b""),
-        false => match std::fs::remove_file(&flag) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
-        },
     }
 }
 

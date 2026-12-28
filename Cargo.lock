@@ -355,6 +355,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "calendrical_calculations"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5abbd6eeda6885048d357edc66748eea6e0268e3dd11f326fff5bd248d779c26"
+dependencies = [
+ "core_maths",
+ "displaydoc",
+]
+
+[[package]]
 name = "cbc"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -493,6 +503,15 @@ name = "const-oid"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
+
+[[package]]
+name = "core_maths"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77745e017f5edba1a9c1d854f6f3a52dac8a12dd5af5d2f54aecf61e43d80d30"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "cpio"
@@ -2474,6 +2493,7 @@ dependencies = [
  "libc",
  "procfs",
  "scrypt",
+ "serde_json",
  "sha2 0.10.9",
  "skyward-backup",
  "skyward-binder",
@@ -2489,6 +2509,7 @@ dependencies = [
  "skyward-net",
  "skyward-omapi",
  "skyward-programs",
+ "skyward-root",
  "skyward-sys",
  "skyward-systems",
  "skyward-ui",
@@ -2542,6 +2563,7 @@ dependencies = [
  "abootimg-oxide",
  "anyhow",
  "cpio",
+ "flate2",
  "libc",
  "lz4_flex 0.14.0",
  "tempfile",
@@ -2589,6 +2611,7 @@ dependencies = [
  "prost",
  "rsproperties",
  "skyward-block",
+ "skyward-bootimg",
  "skyward-config",
  "skyward-sys",
  "skyward-vab",
@@ -2739,6 +2762,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "skyward-root"
+version = "0.6.1"
+
+[[package]]
 name = "skyward-sys"
 version = "0.6.1"
 dependencies = [
@@ -2786,6 +2813,7 @@ dependencies = [
  "ab_glyph",
  "ab_glyph_rasterizer",
  "anyhow",
+ "calendrical_calculations",
  "deunicode",
  "drm",
  "drm-ffi",

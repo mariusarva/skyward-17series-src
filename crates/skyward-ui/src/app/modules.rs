@@ -1,87 +1,95 @@
-//! The modules the phone's own system loads, and switching them on or off.
+//! The modules the phone's own system loads: Magisk's and KernelSU's keep
+//! them the same way, each in a folder under `/data/adb/modules`.
 
 use super::*;
 
-/// A module the phone's own system has: what its `module.prop` says of it,
-/// whether it is switched on, and whether it is to go at the next start.
+/// One module the page lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleRow {
-    /// The folder it sits in, which is what the runtime acts on.
+    /// The folder's name, which is how the module is known.
     pub id: String,
     pub name: String,
-    /// Its version and its author, as one line under the name.
+    /// Its version and author, as `module.prop` writes them.
     pub note: String,
-    /// What it says it does.
     pub about: String,
-    /// Its `disable` file is not there.
     pub enabled: bool,
-    /// Its `remove` file is there: it goes at the next start.
+    /// Marked to be removed the next time the phone starts.
     pub removing: bool,
+    /// A newer copy waits in `modules_update` for the next start.
+    pub pending: bool,
+    /// Its markers can take effect at the next start; a module with a
+    /// staged copy or an early-boot state managed by Android cannot.
+    pub editable: bool,
 }
 
 impl App {
-    /// What the page shows: the modules read, each with its switch.
+    /// The modules read for the page, or why they could not be.
     pub fn modules(&self) -> Option<&Result<Vec<ModuleRow>, String>> {
         self.state.modules.as_ref()
     }
 
-    /// The modules read for the page, or why they could not be.
+    /// The modules read, as the page shows them.
     pub fn set_modules(&mut self, rows: Result<Vec<ModuleRow>, String>) {
-        if self.state.modules.as_ref() != Some(&rows) {
-            self.state.modules = Some(rows);
+        self.state.modules = Some(rows);
+        self.refresh();
+    }
+
+    /// Open the details of the module at this place in the list.
+    pub fn open_module(&mut self, at: usize) {
+        if self.state.modules.as_ref().is_some_and(|r| r.as_ref().is_ok_and(|list| at < list.len())) {
+            self.state.module_at = Some(at);
             self.refresh();
         }
     }
 
-    /// The module the details page shows, by its place in the list read.
-    pub fn module(&self) -> Option<&ModuleRow> {
-        let at = self.state.module?;
-        self.state.modules.as_ref().and_then(|rows| rows.as_ref().ok()).and_then(|rows| rows.get(at))
-    }
-
-    /// Open what can be done with the module at `at`.
-    pub(super) fn open_module(&mut self, at: usize) {
-        self.state.module = Some(at);
-        self.open(Screen::ModuleInfo);
+    /// A module installed through `manager`; the toast says so.
+    pub fn module_installed(&mut self, manager: &str, now: u64) {
+        let said = format!("{manager}: {}", self.state.lang.pick(texts::modules::INSTALL_DONE));
+        self.report(&said, now);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::app::testing::*;
-    use crate::app::{Action, App, Effect, Screen};
 
-    fn row(id: &str, name: &str, enabled: bool) -> crate::app::ModuleRow {
-        crate::app::ModuleRow {
+    fn row(id: &str, enabled: bool) -> ModuleRow {
+        ModuleRow {
             id: id.into(),
-            name: name.into(),
+            name: format!("Module {id}"),
             note: "v1.0 · someone".into(),
             about: "what it does".into(),
             enabled,
             removing: false,
+            pending: false,
+            editable: true,
         }
     }
 
     #[test]
-    fn the_page_lists_what_was_read_and_switching_one_asks_for_the_other_state() {
+    fn the_page_lists_the_modules_and_opens_one_by_its_place() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Modules, W, H, PPD);
-        app.state.modules = Some(Ok(vec![row("a", "Module A", true), row("b", "Module B", false)]));
-        app.refresh();
-        assert!(tap(&mut app, &f, &i, Action::ModuleOpen(0)).is_empty());
+        app.set_modules(Ok(vec![row("a", true), row("b", false)]));
+        assert!(tap(&mut app, &f, &i, Action::ModuleOpen(1)).is_empty());
         assert_eq!(app.screen(), Screen::ModuleInfo);
-        assert_eq!(tap(&mut app, &f, &i, Action::ModuleToggle(0)), vec![Effect::ModuleSwitch("a".into(), false)]);
-        assert_eq!(tap(&mut app, &f, &i, Action::ModuleRemove(0)), vec![Effect::ModuleRemove("a".into(), true)]);
+        assert_eq!(app.state.module_at, Some(1));
     }
 
     #[test]
-    fn a_page_not_read_yet_says_so_and_switches_nothing() {
+    fn a_module_whose_next_start_is_already_decided_is_read_only() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Modules, W, H, PPD);
-        app.state.modules = None;
-        app.refresh();
-        let hits = app.frame(&f, &i).hits.clone();
-        assert!(hits.iter().all(|h| !matches!(h.action, Action::ModuleOpen(_))), "nothing to open");
+        let locked = ModuleRow { editable: false, ..row("a", true) };
+        app.set_modules(Ok(vec![locked]));
+        assert!(app.act(Action::ModuleToggle(0), 0).is_empty());
+        assert!(app.act(Action::ModuleRemove(0), 0).is_empty());
+        assert!(tap(&mut app, &f, &i, Action::ModuleOpen(0)).is_empty());
+        assert_eq!(app.screen(), Screen::ModuleInfo);
+        let mut c = crate::Canvas::new(W, H);
+        app.compose(&mut c, &f, &i, "12:00", 0);
+        assert!(app.act(Action::ModuleRemove(0), 0).is_empty());
     }
 
     #[test]

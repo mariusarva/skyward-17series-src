@@ -184,6 +184,13 @@ impl App {
     pub(super) fn drag_by(&mut self, d: f32) {
         self.dirty = true;
         let max = self.max_scroll();
+        // A page that fits the screen stays where it is under a finger:
+        // there is nowhere to go, and pulling it would carry its fixed
+        // parts, such as a keyboard, with it.
+        if max == 0.0 {
+            self.pull = 0.0;
+            return;
+        }
         let mut s = self.top().1;
         drag_by(&mut s, &mut self.pull, max, d);
         self.top_mut().1 = s;
@@ -621,8 +628,8 @@ mod tests {
         scroll_to(&mut app, &f, end, 0);
         app.tick(2000);
         assert_eq!((app.title.level(2000), app.bar.level(2000)), (1.0, 1.0), "scrolled down, the bar is up");
-        tap_at(&mut app, &f, &i, Action::Open(Screen::Language), 3000);
-        assert_eq!(app.screen(), Screen::Language);
+        tap_at(&mut app, &f, &i, Action::Open(Screen::About), 3000);
+        assert_eq!(app.screen(), Screen::About);
         tap_back(&mut app, &f, &i, 4000);
         assert_eq!(app.screen(), Screen::Settings);
         let mut c = Canvas::new(W, H);

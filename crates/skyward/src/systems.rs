@@ -59,7 +59,13 @@ fn read(version_prop: &str) -> Result<Overview> {
         None => false,
     };
     let held = install::held(&state, current)?;
-    Ok(install::overview(&state, skyward_systems::installed_name(&props, version_prop), changed, held))
+    let mut systems = install::overview(&state, skyward_systems::installed_name(&props, version_prop), changed, held);
+    // The room left in the data partition, and what is wrong with the second
+    // system's places, are read here, where the partition is: `overview` is
+    // shared with the computer's builds, which have neither.
+    systems.free = install::free().ok();
+    systems.health = install::health_now(&state);
+    Ok(systems)
 }
 
 /// The system whose boot set is in the boot partitions.

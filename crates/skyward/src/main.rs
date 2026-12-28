@@ -11,9 +11,12 @@ use std::path::{Path, PathBuf};
 mod backup;
 #[cfg(target_os = "android")]
 mod charge;
+#[cfg(target_os = "android")]
 mod decrypt;
 #[cfg(target_os = "android")]
 mod filework;
+#[cfg(target_os = "android")]
+mod fileserve;
 #[cfg(target_os = "android")]
 mod haptics;
 #[cfg(target_os = "android")]
@@ -24,6 +27,8 @@ mod keys;
 mod remember;
 #[cfg(target_os = "android")]
 mod merge;
+#[cfg(any(target_os = "android", test))]
+mod modules;
 #[cfg(target_os = "android")]
 mod partwork;
 #[cfg(target_os = "android")]
@@ -31,9 +36,13 @@ mod pty;
 #[cfg(target_os = "android")]
 mod readings;
 #[cfg(target_os = "android")]
+mod rear;
+#[cfg(target_os = "android")]
 mod relabel;
 #[cfg(any(target_os = "android", test))]
 mod reset;
+#[cfg(target_os = "android")]
+mod root;
 #[cfg(target_os = "android")]
 mod secure;
 #[cfg(target_os = "android")]
@@ -44,6 +53,8 @@ mod settings;
 mod timing;
 #[cfg(target_os = "android")]
 mod systems;
+#[cfg(target_os = "android")]
+mod touch;
 #[cfg(target_os = "android")]
 mod ui;
 #[cfg(target_os = "android")]
@@ -272,6 +283,7 @@ fn main() -> Result<()> {
 /// Keep what Rust writes about a panic or an overflow where this phone can read
 /// it afterwards: `dup2` the file onto stderr. Done twice, since the partition
 /// the file lives on may not be mounted on the first try.
+#[cfg(target_os = "android")]
 fn keep_stderr() {
     use std::os::unix::io::AsRawFd;
     const FILE: &str = "/mnt/vendor/persist/skyward/logs/live/stderr.log";
@@ -281,25 +293,31 @@ fn keep_stderr() {
     }
 }
 
+#[cfg(not(target_os = "android"))]
+fn keep_stderr() {}
+
 fn run_main() -> Result<()> {
     // The keys side's own words go through skyward-crypto's writer, and kmsg
     // is the only place that is still readable after a start: a phone's
     // recovery stderr does not reach the kernel log.
-    skyward_crypto::set_logger(|line| {
-        let _ = skyward_sys::kmsg(line);
-    });
-    //// A panic in a page or an effect ends the recovery with nothing on the
-    //// screen and only stderr, which this phone does not keep. Send the panic
-    //// through the same writer so the reason lands in the persist log.
-    let prev = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let where_ = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_else(|| "?".into());
-        let what = info.payload().downcast_ref::<&str>().copied()
-            .or_else(|| info.payload().downcast_ref::<String>().map(|s| s.as_str()))
-            .unwrap_or("panic");
-        skyward_crypto::log(format!("SKYWARD PANIC at {where_}: {what}"));
-        prev(info);
-    }));
+    #[cfg(target_os = "android")]
+    {
+        skyward_crypto::set_logger(|line| {
+            let _ = skyward_sys::kmsg(line);
+        });
+        //// A panic in a page or an effect ends the recovery with nothing on the
+        //// screen and only stderr, which this phone does not keep. Send the panic
+        //// through the same writer so the reason lands in the persist log.
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let where_ = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_else(|| "?".into());
+            let what = info.payload().downcast_ref::<&str>().copied()
+                .or_else(|| info.payload().downcast_ref::<String>().map(|s| s.as_str()))
+                .unwrap_or("panic");
+            skyward_crypto::log(format!("SKYWARD PANIC at {where_}: {what}"));
+            prev(info);
+        }));
+    }
     // init starts the recovery service by path with no arguments (or a stock
     // recovery flag); subcommands such as `/system/bin/recovery weaver` run
     // through the CLI instead of starting a second recovery service.
@@ -587,6 +605,51 @@ fn lp(super_dev: &Path, slot: Option<u32>) -> Result<()> {
     Ok(())
 }
 
+/// What the configuration says that the phone does not bear out, one line
+/// each. Read after the modules are loaded and the nodes are made, since
+/// that is when what it names is there to find.
+fn doctor(cfg: &DeviceConfig) -> Vec<String> {
+    let mut problems = Vec::new();
+    if cfg.display.width == 0 || cfg.display.height == 0 {
+        problems.push("the display is given no size, so the pages have none to draw to".to_string());
+    }
+    let folders = module_folders(cfg).unwrap_or_default();
+    for name in &cfg.modules.load {
+        let file = format!("{name}.ko");
+        if !folders.iter().any(|folder| folder.join(&file).is_file()) {
+            let searched: Vec<String> = folders.iter().map(|f| f.display().to_string()).collect();
+            problems.push(format!("module {file} is in none of {}", searched.join(", ")));
+        }
+    }
+    for owners in &cfg.owners {
+        for path in &owners.paths {
+            if !std::path::Path::new(path).exists() {
+                problems.push(format!("{path} is given to {} but is not there", owners.user));
+            }
+        }
+    }
+    for service in &cfg.services {
+        if !std::path::Path::new(&service.path).exists() {
+            problems.push(format!("{} is named as a program but is not there", service.path));
+        }
+    }
+    if let Some(wlan) = &cfg.wlan {
+        if !std::path::Path::new(&wlan.supplicant).exists() {
+            problems.push(format!("{} is named as the supplicant but is not there", wlan.supplicant));
+        }
+        for firmware in &wlan.firmware {
+            // One kept on a partition of its own is not mounted yet.
+            if firmware.partition.is_some() {
+                continue;
+            }
+            if !std::path::Path::new(&firmware.path).exists() {
+                problems.push(format!("{} is named as firmware but is not there", firmware.path));
+            }
+        }
+    }
+    problems
+}
+
 /// The folders of the module sources the configuration lists, in the
 /// order a module is looked for in them.
 fn module_folders(cfg: &DeviceConfig) -> Result<Vec<PathBuf>> {
@@ -637,6 +700,19 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
     for path in load_modules(cfg, &cfg.modules.load)? {
         skyward_sys::kmsg(&format!("loaded {}", path.display()))?;
     }
+    // What the configuration says, held against the phone now that the
+    // modules are in and the nodes are made. A module it names that is in
+    // none of the sources, a file its owners give away that is not there, a
+    // program or firmware it expects that the partitions do not carry: each
+    // is a configuration that will not do what it says, and saying so here
+    // costs less than working it out from what the phone does later. It runs
+    // before the files are handed over, since a name that is not there stops
+    // the hand-over and with it everything after.
+    let problems = doctor(cfg);
+    for problem in &problems {
+        skyward_sys::kmsg(&format!("configuration: {problem}"))?;
+    }
+    skyward_sys::kmsg(&format!("configuration checked: {} of what it says does not hold", problems.len()))?;
     if !cfg.owners.is_empty() {
         let handed = hand_over(&cfg.owners)?;
         skyward_sys::kmsg(&format!("{handed} of the phone's own files handed to the accounts its init gives them"))?;
@@ -891,6 +967,28 @@ fn recovery() -> Result<()> {
         }
         if rest != "none" {
             skyward_sys::set_prop("sys.usb.config", rest)?;
+        }
+        // The stock recovery's init starts adbd from the port's property;
+        // asking for it as root here, and waiting for its function, brings
+        // adb up before the pages, so a failure can be read from the
+        // computer.
+        if rest.split(',').any(|function| function == "adb") {
+            skyward_sys::set_prop("service.adb.root", "1")?;
+            if !matches!(skyward_sys::prop("init.svc.adbd").as_deref(), Some("running")) {
+                skyward_sys::set_prop("ctl.start", "adbd")?;
+            }
+            let waited = std::time::Instant::now();
+            while skyward_sys::prop("sys.usb.ffs.ready").as_deref() != Some("1") && waited.elapsed() < std::time::Duration::from_secs(3) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            skyward_sys::kmsg(&format!(
+                "usb: config {rest}, state {:?}, adbd {:?}, ffs {:?}, configfs {:?}, controller {:?}",
+                skyward_sys::prop("sys.usb.state"),
+                skyward_sys::prop("init.svc.adbd"),
+                skyward_sys::prop("sys.usb.ffs.ready"),
+                skyward_sys::prop("sys.usb.configfs"),
+                skyward_sys::prop("sys.usb.controller")
+            ))?;
         }
         let misc = bcb::misc();
         let message = bcb::read(&misc)?;

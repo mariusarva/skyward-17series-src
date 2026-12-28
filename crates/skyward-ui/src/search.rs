@@ -73,6 +73,9 @@ pub const ENTRIES: &[Entry] = &[
     entry(texts::settings::ADB, SETTINGS, Screen::Settings, keys::ADB),
     entry(page::LANGUAGE, SETTINGS, Screen::Language, keys::LANGUAGE),
     entry(page::TIME_ZONE, SETTINGS, Screen::TimeZone, keys::TIME_ZONE),
+    entry(texts::local::TIME_FORMAT, SETTINGS, Screen::TimeFormat, same("shijiangeshi sjgs timeformat 12 24")),
+    entry(texts::local::ALWAYS_ON_DATE, SETTINGS, Screen::AodDate, same("xipingriqi xprq aod date")),
+    entry(texts::local::OUTPUT_TITLE, ADVANCED, Screen::Output, same("shuchu sc output log")),
     // After the settings: in some languages its title holds their name,
     // and whoever types that name looks for them.
     entry(texts::wipe::RESET, page::WIPE, Screen::FactoryReset, keys::FACTORY_RESET),

@@ -102,6 +102,10 @@ impl App {
     /// those of `waiting`, the user and the control their screen lock is
     /// answered with, still closed.
     pub fn data_waiting(&mut self, waiting: Option<(u32, Keys)>) {
+        match waiting {
+            Some((user, _)) => self.log(format!("> data opening: user {user} keeps their screen lock")),
+            None => self.log("> data opening: no screen lock, decrypted"),
+        }
         self.state.data = match waiting {
             Some((user, keys)) => Data::Locked { user, keys, checking: false },
             None => Data::Open,
@@ -109,6 +113,13 @@ impl App {
         // Whoever is asked for is asked for rather than handed on by itself,
         // until the phone hands on again what it kept.
         self.state.code.clear();
+        // A recovery that started on the decrypt page and found nothing to
+        // ask goes on to its own pages: the phone has no screen lock, so
+        // there is nothing here for the user to answer.
+        if waiting.is_none() && self.started_on_decrypt && self.screen() == Screen::Decrypt && self.stack.len() == 1 {
+            *self.top_mut() = (Screen::Home, 0.0, Focus::Unset);
+            self.settle_page();
+        }
         self.state.pattern.clear();
         self.state.turned_down = None;
         self.pattern_wipe = None;
@@ -126,6 +137,7 @@ impl App {
 
     /// The data partition did not open, and why.
     pub fn data_failed(&mut self, why: String) {
+        self.log(format!("! data did not open: {why}"));
         self.state.data = Data::Failed(why);
         self.refresh();
     }
@@ -246,6 +258,7 @@ impl App {
     /// was typed at the screen lock and kept is given to it by itself, where
     /// keeping it is on and one is kept, so that nobody types it in again.
     pub(super) fn open_data(&mut self) -> Vec<Effect> {
+        self.log("> opening the data partition");
         self.state.data = Data::Opening;
         self.refresh();
         vec![Effect::OpenData]
@@ -347,10 +360,37 @@ mod tests {
     }
 
     #[test]
+    fn a_page_that_fits_the_screen_does_not_move_under_a_finger() {
+        let (f, i) = (fonts(), info());
+        let mut app = opened(Screen::Decrypt, &f, &i);
+        app.data_waiting(Some((0, Keys::Digits)));
+        let scroll = app.top().1;
+        app.touch(Touch::Down(0, 600.0, 1500.0), &f, 0);
+        app.touch(Touch::Move(0, 600.0, 900.0), &f, 16);
+        app.touch(Touch::Up(0), &f, 32);
+        assert_eq!(app.top().1, scroll, "there is nowhere to scroll, so the page holds still");
+    }
+
+    #[test]
+    fn a_recovery_that_starts_on_the_page_goes_on_by_itself_when_there_is_no_lock() {
+        let (f, i) = (fonts(), info());
+        let mut first = App::new(Screen::Decrypt, W, H, PPD);
+        assert_eq!(first.arrive(), vec![Effect::OpenData]);
+        first.data_waiting(Some((0, Keys::Digits)));
+        assert_eq!((first.screen(), first.stack.len()), (Screen::Decrypt, 1), "a screen lock keeps the page up");
+        first.data_waiting(None);
+        assert_eq!((first.screen(), first.stack.len()), (Screen::Home, 1), "no lock, so nothing is asked and the recovery goes on");
+        let mut opened = opened(Screen::Decrypt, &f, &i);
+        opened.data_waiting(None);
+        assert_eq!(opened.screen(), Screen::Decrypt, "a page opened from the home page stays to say the partition is open");
+    }
+
+    #[test]
     fn the_code_typed_on_the_keypad_is_sent_once_and_checked_before_more_is_taken() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Decrypt, W, H, PPD);
         app.data_waiting(Some((0, Keys::Digits)));
+        app.state.vibrate = false;
         for ch in "1234".chars() {
             tap(&mut app, &f, &i, Action::Type(Cap::Char(ch)));
         }
@@ -590,8 +630,9 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Decrypt, W, H, PPD);
         app.data_waiting(Some((0, Keys::Digits)));
+        app.state.vibrate = false;
         assert!(tap(&mut app, &f, &i, Action::Type(Cap::Enter)).is_empty());
-        assert_eq!(app.deadline(0), Some(TOAST_MS), "the page says to type one first");
+        assert_eq!(toast_due(&app, 0), Some(TOAST_MS), "the page says to type one first");
     }
 
     #[test]
@@ -626,7 +667,7 @@ mod tests {
         app.touch(Touch::Move(0, dots[1].0, dots[1].1 - scroll), &f, 0);
         let fx = app.touch(Touch::Up(0), &f, 0);
         assert!(fx.is_empty());
-        assert_eq!(app.deadline(0), Some(TOAST_MS), "the page says how many dots it takes");
+        assert_eq!(toast_due(&app, 0), Some(TOAST_MS), "the page says how many dots it takes");
     }
 
     #[test]
