@@ -434,7 +434,9 @@ impl App {
                 } else {
                     return vec![Effect::Paste { op: clip.op, paths: clip.paths, into: self.state.files.path.clone(), clash: None }];
                 }
-                return vec![Effect::Paste { op: clip.op, paths: clip.paths, into: self.state.files.path.clone(), clash: None }];
+                // A refused paste keeps the clipboard as it was and sends nothing out.
+                self.refresh();
+                return Vec::new();
             }
             Action::Unpick => {
                 self.state.clip = None;
@@ -1055,6 +1057,13 @@ impl App {
                 Some(ch) => self.state.code.push(ch),
                 None => {
                     self.state.code.pop();
+                }
+            }
+        } else if self.screen() == Screen::FileSearch {
+            match ch {
+                Some(ch) => self.state.files_query.push(ch),
+                None => {
+                    self.state.files_query.pop();
                 }
             }
         } else if let Some(field) = self.typing() {

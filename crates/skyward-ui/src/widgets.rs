@@ -1263,9 +1263,15 @@ pub fn button_rect(t: &Theme, place: usize) -> Rect {
 /// Where tool `i` of `count` stands at the right of the bar, the rightmost
 /// last.
 pub fn tool_rect(t: &Theme, i: usize, count: usize) -> Rect {
+    tool_rect_over(t, i, count, 0)
+}
+
+/// Tools 排在不遮住 `places` 个圆钮的位置：圆钮各占 button_pitch 宽，tools 由它们左边排起。
+pub fn tool_rect_over(t: &Theme, i: usize, count: usize, places: usize) -> Rect {
     let (cx, cy, _) = button_disc(t, 0);
     let step = t.m.dp(56.0);
-    let x = cx - (count.saturating_sub(1) - i) as f32 * step - step / 2.0;
+    let lead = places as f32 * button_pitch(t);
+    let x = cx - lead - (count.saturating_sub(1) - i) as f32 * step - step / 2.0;
     Rect::new(x, cy - step / 2.0, step, step)
 }
 
@@ -1342,13 +1348,22 @@ pub fn tool_glyph(c: &mut Canvas, t: &Theme, glyph: Glyph, rect: Rect, color: Rg
 
 /// The centre and radius of tool `i`, left of the terminal button.
 pub fn tool_disc(t: &Theme, i: usize, count: usize) -> (f32, f32, f32) {
+    tool_disc_over(t, i, count, 0)
+}
+
+pub fn tool_disc_over(t: &Theme, i: usize, count: usize, places: usize) -> (f32, f32, f32) {
     let (cx, cy, r) = button_disc(t, 0);
-    (cx - (count.saturating_sub(1) - i) as f32 * t.m.dp(56.0), cy, r)
+    let lead = places as f32 * button_pitch(t);
+    (cx - lead - (count.saturating_sub(1) - i) as f32 * t.m.dp(56.0), cy, r)
 }
 
 /// The chip behind tool `i`, as the terminal button's.
 pub fn tool_chip(t: &Theme, i: usize, count: usize) -> (Canvas, i32, i32) {
-    chip(t, tool_disc(t, i, count))
+    tool_chip_over(t, i, count, 0)
+}
+
+pub fn tool_chip_over(t: &Theme, i: usize, count: usize, places: usize) -> (Canvas, i32, i32) {
+    chip(t, tool_disc_over(t, i, count, places))
 }
 
 /// The chip behind the first of those buttons, as the one behind `<`.

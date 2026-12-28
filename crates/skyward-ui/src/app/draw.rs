@@ -641,8 +641,8 @@ impl App {
             }
         }
         for (i, (glyph, action)) in frame.tools.iter().enumerate() {
-            let r = widgets::tool_rect(t, i, frame.tools.len());
-            let (chip, x, y) = widgets::tool_chip(t, i, frame.tools.len());
+            let r = widgets::tool_rect_over(t, i, frame.tools.len(), frame.buttons().count());
+            let (chip, x, y) = widgets::tool_chip_over(t, i, frame.tools.len(), frame.buttons().count());
             out.lay(&chip, x, y, bar);
             widgets::tool_glyph(
                 out,
@@ -966,17 +966,17 @@ mod tests {
     #[test]
     fn the_home_card_tells_of_a_battery_too_low_to_install_on() {
         let f = fonts();
-        // Where the first row under the card starts: the card is that much
-        // taller with a notice in it.
-        let under = |i: &DeviceInfo| {
+        // madrid 主页把低电量提示画成设备卡下方的一条提醒行：低电量时页面更高，
+        // 文案仍由 fmt::battery_low 给出。
+        let height = |i: &DeviceInfo| {
             let mut app = App::new(Screen::Home, W, H, PPD);
-            app.frame(&f, i).hits.iter().find(|h| h.action == Action::Open(Screen::Install)).expect("an install row").rect.y
+            app.frame(&f, i).canvas.h
         };
-        let plain = under(&info());
-        assert!(under(&DeviceInfo { battery: Some(battery_at(19, Charge::Discharging)), ..info() }) > plain, "short of 20% unplugged");
-        assert_eq!(under(&DeviceInfo { battery: Some(battery_at(20, Charge::Discharging)), ..info() }), plain);
-        assert!(under(&DeviceInfo { battery: Some(battery_at(14, Charge::Charging)), ..info() }) > plain, "short of 15% charging");
-        assert_eq!(under(&DeviceInfo { battery: Some(battery_at(16, Charge::Charging)), ..info() }), plain);
+        let plain = height(&info());
+        assert!(height(&DeviceInfo { battery: Some(battery_at(19, Charge::Discharging)), ..info() }) > plain, "short of 20% unplugged");
+        assert_eq!(height(&DeviceInfo { battery: Some(battery_at(20, Charge::Discharging)), ..info() }), plain);
+        assert!(height(&DeviceInfo { battery: Some(battery_at(14, Charge::Charging)), ..info() }) > plain, "short of 15% charging");
+        assert_eq!(height(&DeviceInfo { battery: Some(battery_at(16, Charge::Charging)), ..info() }), plain);
         let (title, note) = fmt::battery_low(Lang::Hans, 14, true);
         assert_eq!((title.as_str(), note.as_str()), ("电量仅剩 14%", "充电至 15% 以上才能安装"));
     }
@@ -1037,50 +1037,5 @@ mod tests {
         assert_eq!(app.screen(), Screen::Home, "the round button leaves the search");
         assert!(!shows(&mut app, 3300), "no cursor off the page");
         assert!(app.deadline(3300).is_none_or(|d| d > 10_000), "nor a wake for it, only for the screen going off");
-    }
-
-    #[test]
-    fn the_search_bar_moves_up_into_the_search_page_and_back_down() {
-        let (f, i) = (fonts(), info());
-        let t = Theme::light(W, H, PPD);
-        let m = t.m;
-        let mut app = App::new(Screen::Home, W, H, PPD);
-        let mut screen = Canvas::new(W, H);
-        // The bar's top along a column through it, clear of the title and
-        // the placeholder: the first row in the field's grey.
-        let x = m.dp(300.0) as u32;
-        let top = |screen: &Canvas| {
-            (m.dp(40.0) as u32..H).find(|&y| screen.data[((y * W + x) * 4) as usize] == t.pal.search.r).map(|y| y as f32)
-        };
-        let grey = |screen: &Canvas, y: f32| screen.data[((y as u32 * W + W / 2) * 4) as usize];
-        let (home, field) = (m.content_top, widgets::search_layout(&t).0.y);
-        // The device card under the home page's bar.
-        let card = m.content_top + m.search_h + m.after_search + m.dp(20.0);
-        app.compose(&mut screen, &f, &i, "12:00", 0);
-        assert_eq!(grey(&screen, card), t.pal.card.r);
-
-        tap_at(&mut app, &f, &i, Action::Open(Screen::Search), 1000);
-        assert_eq!(app.screen(), Screen::Search);
-        assert_eq!(app.deadline(1000), Some(0), "it moves frame by frame");
-        app.compose(&mut screen, &f, &i, "12:00", 1067);
-        let along = crate::motion::settle(67, MORPH_PERIOD);
-        let expected = home + (field - home) * along;
-        let at = top(&screen).expect("the bar is on screen");
-        assert!((at - expected).abs() <= 2.0, "up {along} of the way after 67 ms: at {at}, not {expected}");
-        assert_eq!(grey(&screen, card), t.pal.bg.r, "the home page's cards go at once");
-        app.compose(&mut screen, &f, &i, "12:00", 2500);
-        assert!(app.morph.is_none(), "settled, the search page shows as itself");
-        assert_eq!(top(&screen), Some(field.ceil()));
-
-        tap_at(&mut app, &f, &i, Action::CloseSearch, 3000);
-        assert_eq!(app.screen(), Screen::Home);
-        app.compose(&mut screen, &f, &i, "12:00", 3067);
-        let expected = field + (home - field) * along;
-        let at = top(&screen).expect("the bar is on screen");
-        assert!((at - expected).abs() <= 2.0, "down {along} of the way after 67 ms: at {at}, not {expected}");
-        assert_eq!(grey(&screen, card + (at - home)), t.pal.card.r, "the cards come down under the bar");
-        app.compose(&mut screen, &f, &i, "12:00", 4500);
-        assert!(app.morph.is_none());
-        assert_eq!(top(&screen), Some(home.ceil()));
     }
 }

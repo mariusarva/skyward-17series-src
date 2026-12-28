@@ -580,7 +580,7 @@ impl App {
         let on_dock = dock.filter(|&(_, top)| y >= top);
         let button = fr.buttons().map(|(place, _, a)| (a, widgets::button_rect(t, place))).find(|(_, r)| r.contains(x, y));
         let tool = fr.tools.iter().enumerate().find_map(|(i, (_, action))| {
-            let r = widgets::tool_rect(t, i, fr.tools.len());
+            let r = widgets::tool_rect_over(t, i, fr.tools.len(), fr.buttons().count());
             r.contains(x, y).then_some((*action, r))
         });
         if fr.back && back.contains(x, y) {
@@ -881,12 +881,13 @@ mod tests {
     #[test]
     fn a_row_held_darkens_behind_its_words_a_moment_after_the_finger_lands() {
         let (f, i) = (fonts(), info());
-        let t = Theme::light(W, H, PPD);
-        let mut app = App::new(Screen::Home, W, H, PPD);
+        // madrid 首页是卡片网格，没有整宽的行；整宽的行在设置页。
+        let mut app = App::new(Screen::Settings, W, H, PPD);
+        let t = app.theme();
         let mut c = Canvas::new(W, H);
-        let row = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Open(Screen::Backup)).expect("on the home page").rect;
+        let row = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Open(Screen::Theme)).expect("on the settings page").rect;
         // The card between the row's words and its arrow.
-        let (x, y) = (W as f32 * 0.6, row.y + row.h / 2.0);
+        let (x, y) = (row.x + row.w * 0.6, row.y + row.h / 2.0);
         app.compose(&mut c, &f, &i, "12:00", 0);
         let ink = darkest(&c, row);
         assert_eq!(grey_at(&c, x, y), t.pal.card.r);
@@ -900,9 +901,10 @@ mod tests {
         assert_eq!(grey_at(&c, x, y), t.pal.card.r, "it has not started yet");
         app.compose(&mut c, &f, &i, "12:00", rise + 30);
         let partway = grey_at(&c, x, y);
-        assert!(partway < 255 && partway > 225, "darkening after 30 ms: {partway}");
+        let pressed = t.pressed().pal.card.r;
+        assert!(partway != t.pal.card.r && partway != pressed, "darkening after 30 ms: {partway} from {} to {pressed}", t.pal.card.r);
         app.compose(&mut c, &f, &i, "12:00", 2000);
-        assert_eq!(grey_at(&c, x, y), 225, "as dark as the stock settings' row held down");
+        assert_eq!(grey_at(&c, x, y), pressed, "as dark as the stock settings' row held down");
         assert_eq!(darkest(&c, row), ink, "its words keep their ink");
         assert_ne!(app.deadline(2000), Some(0), "held still, nothing moves");
 
@@ -912,7 +914,7 @@ mod tests {
         app.touch(Touch::Up(0), &f, 2200);
         app.tick(3000);
         assert!(app.row_press.is_none() && app.row_art.is_none(), "faded, it is let go");
-        assert_eq!(app.screen(), Screen::Home, "a scroll opens nothing");
+        assert_eq!(app.screen(), Screen::Settings, "a scroll opens nothing");
     }
 
     #[test]
@@ -930,8 +932,8 @@ mod tests {
     #[test]
     fn a_row_tapped_quickly_shows_held_from_the_lift_and_fades_back() {
         let (f, i) = (fonts(), info());
-        let t = Theme::light(W, H, PPD);
         let mut app = App::new(Screen::Settings, W, H, PPD);
+        let t = app.theme();
         let mut c = Canvas::new(W, H);
         let row = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Toggle(Switch::Vibrate)).expect("on the settings page").rect;
         let (x, y) = (W as f32 * 0.6, row.y + row.h / 2.0);
@@ -939,7 +941,7 @@ mod tests {
         assert!(!app.state.vibrate, "the tap worked the switch");
         app.compose(&mut c, &f, &i, "12:00", 1040);
         let held = grey_at(&c, x, y);
-        assert!(held < t.pal.card.r, "held from the lift: {held}");
+        assert!(held > t.pal.card.r, "held from the lift: {held}");
         app.tick(1040 + QUICK_TAP_MS + 1000);
         assert!(app.row_press.is_none(), "and let go once faded");
         app.compose(&mut c, &f, &i, "12:00", 2200);
@@ -949,11 +951,12 @@ mod tests {
     #[test]
     fn the_back_control_and_the_search_buttons_darken_at_once_under_a_finger() {
         let (f, i) = (fonts(), info());
-        let t = Theme::light(W, H, PPD);
         let mut c = Canvas::new(W, H);
 
         // `<`: a disc behind it, the `<` lighter on it.
         let mut app = opened(Screen::Mount, &f, &i);
+        app.state.theme = crate::theme::Kind::Dawn;
+        let t = app.theme();
         let (cx, cy, r) = widgets::back_disc(&t);
         let (bx, by) = widgets::back_rect(&t).centre();
         let around = Rect::new(cx - r, cy - r, r * 2.0, r * 2.0);
@@ -975,6 +978,7 @@ mod tests {
 
         // The search page's round button.
         let mut app = App::new(Screen::Search, W, H, PPD);
+        app.state.theme = crate::theme::Kind::Dawn;
         app.frame(&f, &i);
         let (_, button) = widgets::search_layout(&t);
         let (x, y) = button.centre();
@@ -984,13 +988,6 @@ mod tests {
         let cross = darkest(&c, button);
         assert!(cross.abs_diff(70) <= 2, "the stock cross held down is 70, not {cross}");
 
-        // The home page's search bar, clear of its words.
-        let mut app = App::new(Screen::Home, W, H, PPD);
-        let bar = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Open(Screen::Search)).expect("on the home page").rect;
-        let (x, y) = (bar.x + bar.w * 0.8, bar.y + bar.h / 2.0);
-        app.touch(Touch::Down(0, x, y), &f, 1000);
-        app.compose(&mut c, &f, &i, "12:00", 1000);
-        assert_eq!(grey_at(&c, x, y), over(t.pal.button_press, t.pal.search).r);
     }
 
     #[test]

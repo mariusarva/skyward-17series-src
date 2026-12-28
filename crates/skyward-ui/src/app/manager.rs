@@ -1126,7 +1126,10 @@ mod tests {
         app.compose(&mut c, &f, &i, "12:00", 100);
         let (first, second) = (end(choices[0]), end(choices[1]));
         assert_eq!(grey_at(&c, first.0, first.1), popup, "the other choice stays as it was");
-        assert!(grey_at(&c, second.0, second.1) < popup, "the choice under the finger darkens");
+        // Held, a choice takes the theme's row-press wash over the card: dark on Dawn, light on Obsidian.
+        let held = crate::color::over(app.theme().pal.row_press, app.theme().pal.popup).r;
+        assert_ne!(grey_at(&c, second.0, second.1), popup, "the choice under the finger is marked");
+        assert_eq!(grey_at(&c, second.0, second.1), held, "the choice under the finger darkens");
         app.touch(Touch::Move(0, x, y + 400.0), &f, 150);
         assert_eq!(app.state.held, [], "slid off, the choice is let go");
         assert!(app.touch(Touch::Up(0), &f, 200).is_empty());
@@ -1157,12 +1160,22 @@ mod tests {
         app.folder_made(Ok("zips".into()), 1000);
         assert_eq!((app.screen(), app.toast.is_none()), (Screen::Files, true));
         let t = app.theme();
+        // madrid 目录列表文件夹在前：新文件夹落在第一行，页面不用滚也整行可见。
+        let k = app
+            .state
+            .files
+            .entries
+            .as_ref()
+            .expect("the folder lists its entries")
+            .iter()
+            .position(|e| e.name == "zips")
+            .expect("the folder just made is listed");
         let fr = app.frame(&f, &i);
-        let row = fr.rows.as_ref().expect("the folder lists its entries").rect(40, fr.canvas.w as f32);
+        let row = fr.rows.as_ref().expect("the folder lists its entries").rect(k, fr.canvas.w as f32);
         let scroll = app.top().1;
-        assert!(scroll > 0.0, "the folder scrolls to the one made");
+        assert_eq!(k, 0, "madrid 列表文件夹在前");
         assert!(row.y - scroll >= widgets::bar_bottom(&t) && row.y + row.h - scroll <= H as f32, "which shows whole: {row:?} at {scroll}");
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::OpenEntry(40))), "and the keys are on it");
+        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::OpenEntry(k))), "and the keys are on it");
         assert_eq!(app.key(Key::Back, 2000), vec![Effect::ReadDir("/".into())], "the page it was named on is gone");
     }
 
@@ -1268,7 +1281,7 @@ mod tests {
         assert_eq!(app.state.clip, Some(Clip { op: FileOp::Move, paths: paths() }), "in the order the folder lists them");
         assert_eq!(app.state.ticked, None, "the ticking ends as the paste bar takes its place");
         let fr = app.frame(&f, &i);
-        assert_eq!(&*fr.title, "文件管理");
+        assert_eq!(&*fr.title, "我的手机", "madrid 里 /sdcard 的标题");
         let bar: Vec<Action> = fr.dock.as_ref().expect("the paste bar").hits.iter().map(|h| h.action).collect();
         assert_eq!(bar, [Action::Unpick, Action::Paste]);
         assert!(tap(&mut app, &f, &i, Action::Paste).is_empty());
@@ -1484,6 +1497,7 @@ mod tests {
     fn the_path_goes_up_from_its_capsules_even_held_under_the_bar() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Files, W, H, PPD);
+        app.state.theme = crate::theme::Kind::Dawn;
         let many = Vec::from_fn(200, |k| entry(&format!("lib{k:03}.so"), FileKind::File));
         app.set_files("/system/lib64".into(), Ok(many), LISTED);
         assert_eq!(tap(&mut app, &f, &i, Action::OpenAncestor(1)), vec![Effect::ReadDir("/system".into())]);

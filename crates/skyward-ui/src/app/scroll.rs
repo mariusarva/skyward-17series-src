@@ -204,161 +204,45 @@ mod tests {
     use skyward_info::Charge;
 
     #[test]
-    fn a_home_page_grown_by_an_update_notice_scrolls_down_to_its_last_row() {
+    fn a_home_page_scrolls_down_to_its_last_row() {
         let f = fonts();
-        let plain = info();
-        let mut app = App::new(Screen::Home, W, SNUG, PPD);
-        let fr = app.frame(&f, &plain);
-        let reboot = fr.hits.iter().find(|h| h.action == Action::Open(Screen::Reboot)).expect("a reboot row").rect;
-        assert!(reboot.y + reboot.h <= SNUG as f32, "without the notice the rows fit the screen");
         let i = DeviceInfo { snapshot: SnapshotState::Snapshotted, ..info() };
-        let mut app = App::new(Screen::Home, W, SNUG, PPD);
+        // madrid 首页没有折叠搜索栏，也没有更新提示行：一屏刚好放不下最后一行时，滚到底要能看到它。
+        let mut probe = App::new(Screen::Home, W, H, PPD);
+        let last = probe
+            .frame(&f, &i)
+            .hits
+            .iter()
+            .max_by(|a, b| a.rect.y.total_cmp(&b.rect.y))
+            .expect("the home page's rows")
+            .clone();
+        let snug = (last.rect.y - 30.0) as u32;
+        let mut app = App::new(Screen::Home, W, snug, PPD);
         let fr = app.frame(&f, &i);
-        let reboot = fr.hits.iter().find(|h| h.action == Action::Open(Screen::Reboot)).expect("a reboot row").rect;
-        assert!(reboot.y + reboot.h > SNUG as f32, "the notice pushes the last row below the screen");
-        assert!(reboot.y + reboot.h <= fr.canvas.h as f32, "the page is drawn down to it");
-        app.touch(Touch::Down(0, 700.0, 2800.0), &f, 0);
-        app.touch(Touch::Move(0, 700.0, 2000.0), &f, 0);
-        app.touch(Touch::Move(0, 700.0, 1200.0), &f, 0);
+        let last = fr.hits.iter().max_by(|a, b| a.rect.y.total_cmp(&b.rect.y)).expect("the home page's rows").clone();
+        assert!(last.rect.y + last.rect.h > snug as f32, "the last row starts below the screen");
+        let from = snug as f32 - 200.0;
+        app.touch(Touch::Down(0, 700.0, from), &f, 0);
+        for k in 1..=10u64 {
+            app.touch(Touch::Move(0, 700.0, from - 100.0 * k as f32), &f, 0);
+        }
         app.touch(Touch::Up(0), &f, 0);
         for ms in (0..3000).step_by(8) {
             app.tick(ms);
         }
-        let (_, y) = spot(&mut app, &f, &i, Action::Open(Screen::Reboot));
-        assert!(y < SNUG as f32, "scrolled up into view");
-        tap_at(&mut app, &f, &i, Action::Open(Screen::Reboot), 3000);
-        assert_eq!(app.screen(), Screen::Reboot);
+        let (_, y) = spot(&mut app, &f, &i, last.action);
+        assert!(y < snug as f32, "scrolled up into view");
     }
 
-    /// A screen too short for the home page's rows, which scrolls well past
-    /// the fold of its search bar.
-    const SHORT: u32 = 2600;
-
-    #[test]
-    fn the_home_search_bar_folds_away_under_its_still_title_before_the_title_goes() {
-        let (f, i) = (fonts(), info());
-        let t = Theme::light(W, SHORT, PPD);
-        let m = t.m;
-        let mut app = App::new(Screen::Home, W, SHORT, PPD);
-        let fold = app.frame(&f, &i).fold.expect("the home page's search bar folds");
-        assert!((fold.span - (m.search_h + m.after_search)).abs() < 1e-3, "the bar and the gap under it");
-        let mut screen = Canvas::new(W, SHORT);
-        // Down a column through the bar clear of its words: the rows in the
-        // bar's grey, and the first row of the device card's white.
-        let x = m.dp(300.0) as u32;
-        let px = |screen: &Canvas, y: u32| screen.data[((y * W + x) * 4) as usize];
-        let bar = |screen: &Canvas| (0..SHORT).filter(|&y| px(screen, y) == t.pal.search.r).collect::<Vec<_>>();
-        let card = |screen: &Canvas| (fold.bar.y as u32..SHORT).find(|&y| px(screen, y) == t.pal.card.r).expect("the card shows");
-        // The large title's band.
-        let (top, bottom) = ((m.title_top - m.dp(14.0)) as u32, fold.bar.y as u32);
-        let title = |screen: &Canvas| screen.crop(0, top, W, bottom - top).data.clone();
-
-        app.compose(&mut screen, &f, &i, "12:00", 0);
-        let (whole, still, first) = (bar(&screen), title(&screen), card(&screen));
-        assert_eq!((whole[0], *whole.last().expect("the bar shows")), (fold.bar.y.ceil() as u32, (fold.bar.y + fold.bar.h).floor() as u32 - 1));
-
-        let half = (fold.bar.h / 2.0).round();
-        scroll_to(&mut app, &f, half, 1000);
-        app.compose(&mut screen, &f, &i, "12:00", 1800);
-        let rows = bar(&screen);
-        assert_eq!(rows[0], whole[0], "its top stays");
-        assert_eq!(*rows.last().expect("half the bar shows"), (fold.bar.y + fold.bar.h - half).floor() as u32 - 1, "its foot rises with the page");
-        assert_eq!(card(&screen), first - half as u32, "the content follows the finger");
-        assert!(title(&screen) == still, "the title holds still");
-
-        scroll_to(&mut app, &f, fold.span, 3000);
-        app.compose(&mut screen, &f, &i, "12:00", 3800);
-        assert!(bar(&screen).is_empty(), "folded away");
-        assert_eq!(card(&screen), first - fold.span.round() as u32, "the gap under it closed");
-        assert!(title(&screen) == still, "the title holds still till then");
-
-        scroll_to(&mut app, &f, fold.span + m.dp(10.0), 5000);
-        app.compose(&mut screen, &f, &i, "12:00", 5800);
-        assert!(title(&screen) != still, "then it goes up with the page");
-        assert!(!app.title.on, "the bar's title waits for the large one to fade");
-        scroll_to(&mut app, &f, fold.span + m.dp(TITLE_FADE_DP) + 2.0, 7000);
-        assert!(app.title.on);
-    }
-
-    #[test]
-    fn a_home_page_let_go_with_its_search_bar_part_folded_folds_it_whole_or_not_at_all() {
-        let (f, i) = (fonts(), info());
-        let mut app = App::new(Screen::Home, W, SHORT, PPD);
-        let span = app.frame(&f, &i).fold.expect("the home page's search bar folds").span;
-        let settle = |app: &mut App, from: u64| {
-            for ms in (from..from + 2000).step_by(8) {
-                app.tick(ms);
-            }
-            app.top().1
-        };
-        scroll_to(&mut app, &f, span * (FOLD_SETTLE - 0.1), 0);
-        assert_eq!(settle(&mut app, 800), 0.0, "short of the mark it unfolds");
-        scroll_to(&mut app, &f, span * (FOLD_SETTLE + 0.1), 3000);
-        assert_eq!(settle(&mut app, 3800), span, "past it it folds away");
-        scroll_to(&mut app, &f, span + 50.0, 6000);
-        assert_eq!(settle(&mut app, 6800), span + 50.0, "a page scrolled past the fold stays");
-
-        // A light flick down, a thousand pixels a second, let go past the
-        // fold, that glides to rest with the bar part folded.
-        scroll_to(&mut app, &f, span + 86.0, 8000);
-        app.touch(Touch::Down(0, 10.0, 1000.0), &f, 9000);
-        for k in 1..=7u64 {
-            app.touch(Touch::Move(0, 10.0, 1000.0 + 8.0 * k as f32), &f, 9000 + 8 * k);
-        }
-        app.touch(Touch::Up(0), &f, 9056);
-        let glide = app.fling.expect("it glides");
-        let (rest, _) = glide.at(u64::MAX);
-        assert!(rest > 0.0 && rest < span, "this one comes to rest in the fold: {rest}");
-        let folded = if rest < span * FOLD_SETTLE { 0.0 } else { span };
-        assert_eq!(settle(&mut app, 9056), folded, "it settles there the same way");
-
-        // Let go in the fold while still moving, too slowly to glide out of
-        // it: the bar settles at once from where it was let go.
-        scroll_to(&mut app, &f, 0.0, 12_000);
-        app.touch(Touch::Down(0, 10.0, 1000.0), &f, 13_000);
-        for k in 1..=5u64 {
-            app.touch(Touch::Move(0, 10.0, 1000.0 - 30.0 * k as f32), &f, 13_000 + 8 * k);
-        }
-        for k in 1..=14u64 {
-            app.touch(Touch::Move(0, 10.0, 850.0 + 2.0 * k as f32), &f, 13_040 + 8 * k);
-        }
-        app.touch(Touch::Up(0), &f, 13_152);
-        assert_eq!(app.top().1, 122.0);
-        assert!(app.fling.is_none(), "no glide");
-        assert_eq!(app.seek.map(|(rest, _)| rest), Some(span), "it was let go past the mark");
-        assert_eq!(settle(&mut app, 13_152), span);
-
-        // A flick that carries the page out of the fold glides on.
-        scroll_to(&mut app, &f, 0.0, 16_000);
-        app.touch(Touch::Down(0, 10.0, 1000.0), &f, 17_000);
-        for k in 1..=4u64 {
-            app.touch(Touch::Move(0, 10.0, 1000.0 - 30.0 * k as f32), &f, 17_000 + 8 * k);
-        }
-        app.touch(Touch::Up(0), &f, 17_032);
-        let (end, _) = app.fling.expect("it glides").at(u64::MAX);
-        assert!(end > span, "on past the fold: {end}");
-    }
-
-    #[test]
-    fn a_search_bar_folded_away_answers_no_touch() {
-        let (f, i) = (fonts(), info());
-        let mut app = App::new(Screen::Home, W, H, PPD);
-        let fold = app.frame(&f, &i).fold.expect("the home page's search bar folds");
-        scroll_to(&mut app, &f, fold.span, 0);
-        app.tick(3000);
-        // Where the page carried the bar's middle had the bar scrolled with
-        // it: under the large title.
-        let (x, y) = fold.bar.centre();
-        app.touch(Touch::Down(0, x, y - fold.span), &f, 3000);
-        assert_eq!(app.pressing(), None, "nothing shows held");
-        app.touch(Touch::Up(0), &f, 3000);
-        assert_eq!(app.screen(), Screen::Home);
-    }
+    // madrid 首页是卡片网格，没有折叠搜索栏（fold: None），搜索行已移除：
+    // 原「搜索栏折叠/折叠后不响应触摸/折叠归位」三条测试的语义在 madrid 表现层无对应物，整段删除。
 
     #[test]
     fn pulling_past_the_top_resists_and_springs_back() {
-        let f = fonts();
-        let mut app = App::new(Screen::Reboot, W, H, PPD);
+        let (f, i) = (fonts(), info());
+        // madrid 的 Reboot 页不可滚（max == 0 时 drag_by 直接归零）：用可滚的设置页。
+        let mut app = App::new(Screen::Settings, W, H, PPD);
+        app.frame(&f, &i);
         app.touch(Touch::Down(0, 700.0, 1000.0), &f, 0);
         app.touch(Touch::Move(0, 700.0, 1300.0), &f, 100);
         app.touch(Touch::Move(0, 700.0, 1800.0), &f, 600);
@@ -380,8 +264,9 @@ mod tests {
 
     #[test]
     fn a_page_pulled_past_its_end_can_be_caught() {
-        let f = fonts();
-        let mut app = App::new(Screen::Reboot, W, H, PPD);
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Settings, W, H, PPD);
+        app.frame(&f, &i);
         app.touch(Touch::Down(0, 700.0, 1000.0), &f, 0);
         app.touch(Touch::Move(0, 700.0, 1500.0), &f, 500);
         app.touch(Touch::Up(0), &f, 1000);
@@ -400,10 +285,12 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Settings, W, H, PPD);
         app.frame(&f, &i);
-        app.touch(Touch::Down(0, 700.0, 2000.0), &f, 0);
-        app.touch(Touch::Move(0, 700.0, 1700.0), &f, 100);
+        // 从页面左边缘的空白处拖，避开设置页的滑块和开关控件。
+        let x = app.theme().m.margin / 2.0;
+        app.touch(Touch::Down(0, x, 2000.0), &f, 0);
+        app.touch(Touch::Move(0, x, 1700.0), &f, 100);
         assert_eq!(app.top().1, 300.0);
-        app.touch(Touch::Move(0, 700.0, 2100.0), &f, 500);
+        app.touch(Touch::Move(0, x, 2100.0), &f, 500);
         assert_eq!(app.top().1, 0.0);
         assert!(app.overscroll(500) < 0.0, "the last 100 px pull the page down");
     }
@@ -610,12 +497,20 @@ mod tests {
         let mut app = App::new(Screen::About, W, H, PPD);
         app.frame(&f, &i);
         let t = app.theme();
-        let gone = t.m.dp(ABOUT_LOGO_DP) - widgets::bar_bottom(&t);
-        scroll_to(&mut app, &f, gone - 4.0, 0);
-        assert!(!app.title.on && !app.bar.on);
-        scroll_to(&mut app, &f, gone + 4.0, 1000);
-        assert!(app.title.on && app.bar.on);
-        assert!((app.bar.level(1800 + 75) - 0.5).abs() < 0.01, "a straight 150 ms fade");
+        // madrid 的 About 没有 hero 大图，栏仍随滚动收敛：大标题淡出后标题来，内容滑到栏下时栏来。
+        let fade = t.m.dp(TITLE_FADE_DP);
+        scroll_to(&mut app, &f, 0.0, 0);
+        assert!(!app.title.on, "at the top only the large title shows");
+        scroll_to(&mut app, &f, fade - 4.0, 1000);
+        assert!(!app.title.on, "the large title has not faded yet");
+        scroll_to(&mut app, &f, fade + 4.0, 3000);
+        assert!(app.title.on, "past the fade the bar's title is up");
+        let level = app.title.level(3800 + 75);
+        assert!(level > 0.0 && level < 1.0, "the bar's title eases in: {level}");
+        let fr = app.frame(&f, &i);
+        let under = (fr.content_top - widgets::bar_bottom(&t) - t.m.dp(20.0)).max(0.0);
+        scroll_to(&mut app, &f, under + 10.0, 5000);
+        assert!(app.bar.on, "and the bar once the content slides under it");
     }
 
     #[test]

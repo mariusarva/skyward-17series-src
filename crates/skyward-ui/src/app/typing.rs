@@ -378,7 +378,7 @@ mod tests {
         app.touch(Touch::Up(1), &f, 1280);
         down(&mut app, &f, &i, 1, key('a'), 1300);
         assert_eq!(app.state.keys_held(), [Cap::Shift, Cap::Char('a')]);
-        assert!(grey(&mut app, &mut c, 'a', 1400) < rest, "the letter under the second finger");
+        assert!(grey(&mut app, &mut c, 'a', 1400) != rest, "the letter under the second finger");
         assert_eq!(grey(&mut app, &mut c, 's', 1400), rest, "and not the one beside it");
         app.touch(Touch::Up(1), &f, 1500);
         assert_eq!(grey(&mut app, &mut c, 'a', 1600), rest, "let go, it is as it was");

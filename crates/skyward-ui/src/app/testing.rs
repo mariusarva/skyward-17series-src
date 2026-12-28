@@ -70,7 +70,7 @@ pub(super) fn spot(app: &mut App, f: &Fonts, i: &DeviceInfo, action: Action) -> 
         return (x, y + H as f32 - d.canvas.h as f32);
     }
     if let Some(i) = fr.tools.iter().position(|(_, a)| *a == action) {
-        return widgets::tool_rect(&t, i, fr.tools.len()).centre();
+        return widgets::tool_rect_over(&t, i, fr.tools.len(), fr.buttons().count()).centre();
     }
     if let Some(d) = &fr.dialog
         && let Some(h) = d.hits.iter().find(|h| h.action == action)
@@ -141,6 +141,13 @@ pub(super) fn tap_button(app: &mut App, f: &Fonts, i: &DeviceInfo, now: u64) -> 
 /// `screen` opened from the home page, so there is a page to go back
 /// to.
 pub(super) fn opened(screen: Screen, f: &Fonts, i: &DeviceInfo) -> App {
+    // madrid home v7 卡片 + 网格页没有搜索栏，搜索页不能从主页的栏点开：直接压在主页上。
+    if screen == Screen::Search {
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.open(Screen::Search);
+        app.frame(f, i);
+        return app;
+    }
     let mut app = App::new(Screen::Home, W, H, PPD);
     tap(&mut app, f, i, Action::Open(screen));
     app

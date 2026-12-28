@@ -139,7 +139,8 @@ mod tests {
         let (f, i) = (fonts(), DeviceInfo { slot: Some(Slot::B), ..info() });
         let mut app = App::new(Screen::Reboot, W, H, PPD);
         assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::Slot)), vec![Effect::ReadSlots], "read as the page opens");
-        let held = BootSlots { active: Slot::B, bootable: [false, true], successful: [true, true] };
+        // madrid 的滑动确认要求选的槽位 bootable；这里用可启动的 A 走通切换。
+        let held = BootSlots { active: Slot::B, bootable: [true, true], successful: [true, true] };
         app.set_boot_slots(Ok(held));
         assert!(swipe(&mut app, &f, &i, Confirm::Slot).is_empty());
         assert_eq!(toast_due(&app, 0), Some(TOAST_MS), "B starts next already");
@@ -349,4 +350,5 @@ mod tests {
         let opens = app.frame(&f, &i).hits.iter().filter(|h| h.action == Action::Open(Screen::Systems)).count();
         assert_eq!(opens, 2, "the card says so above the entry to the systems");
     }
+
 }

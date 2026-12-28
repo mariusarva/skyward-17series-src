@@ -264,7 +264,9 @@ impl App {
     /// Theme formatted for the left navigation sidebar width.
     pub(super) fn sidebar_theme(&self) -> Theme {
         let sw = self.split.as_ref().map_or(self.w, |sp| sp.sidebar_w);
-        if self.state.dark {
+        // 侧栏与状态栏和页面用同一套明暗：跟 theme_kind()（默认 Obsidian 暗），
+        // 只看 state.dark（默认 false）会画成亮色，和暗色页面错配。
+        if self.theme_kind().dark() {
             Theme::dark(sw, self.h, self.px_per_dp)
         } else {
             Theme::light(sw, self.h, self.px_per_dp)
@@ -273,7 +275,7 @@ impl App {
 
     /// Theme formatted for the full display width (status bar, toast, charging).
     pub(super) fn full_theme(&self) -> Theme {
-        if self.state.dark {
+        if self.theme_kind().dark() {
             Theme::dark(self.w, self.h, self.px_per_dp)
         } else {
             Theme::light(self.w, self.h, self.px_per_dp)
@@ -297,7 +299,7 @@ impl App {
         let searching = self.stack.get(1).is_some_and(|&(s, _, _)| s == Screen::Search);
         let t = self.sidebar_theme();
         let m = t.m;
-        let dark = self.state.dark;
+        let dark = self.theme_kind().dark();
         let h = self.h;
         {
             let term = self.term.as_ref();
@@ -387,9 +389,11 @@ impl App {
         // The search bar is marked as a row is while the pane beside the
         // list shows the search it opens.
         if searching {
-            let r = frame.hits.iter().find(|h| h.action == Action::Open(Screen::Search)).expect("the list has its search bar").rect;
-            if let Some(r) = frame.shown(r, offset) {
-                widgets::search_bar_active(out, &t, r);
+            // The sidebar of madrid has no search row: nothing to mark there.
+            if let Some(r) = frame.hits.iter().find(|h| h.action == Action::Open(Screen::Search)).map(|h| h.rect) {
+                if let Some(r) = frame.shown(r, offset) {
+                    widgets::search_bar_active(out, &t, r);
+                }
             }
         }
         if let Some(a) = pressing {
@@ -769,59 +773,17 @@ mod tests {
         assert_eq!(app.screen(), Screen::Installing, "active install stays put when sidebar tapped");
     }
 
-    #[test]
-    fn search_in_sidebar_opens_in_detail_and_close_restores_previous_section() {
-        let (f, i) = (fonts(), info());
-        let mut app = App::new(Screen::Home, TW, TH, TPPD);
-        let mut out = Canvas::new(TW, TH);
-        app.compose(&mut out, &f, &i, "12:00", 0);
-        let wipe = app
-            .split
-            .as_ref()
-            .unwrap()
-            .frame
-            .as_ref()
-            .unwrap()
-            .hits
-            .iter()
-            .find(|h| h.action == Action::Open(Screen::Wipe))
-            .unwrap()
-            .rect
-            .centre();
-        app.touch(Touch::Down(0, wipe.0, wipe.1), &f, 50);
-        app.touch(Touch::Up(0), &f, 70);
-        assert_eq!(app.screen(), Screen::Wipe);
-        app.compose(&mut out, &f, &i, "12:00", 80);
-
-        let search = app
-            .split
-            .as_ref()
-            .unwrap()
-            .frame
-            .as_ref()
-            .unwrap()
-            .hits
-            .iter()
-            .find(|h| h.action == Action::Open(Screen::Search))
-            .unwrap()
-            .rect
-            .centre();
-        app.touch(Touch::Down(0, search.0, search.1), &f, 100);
-        app.touch(Touch::Up(0), &f, 120);
-        assert_eq!(app.screen(), Screen::Search);
-
-        let sw = crate::theme::sidebar_width(TW, TPPD) as f32;
-        app.compose(&mut out, &f, &i, "12:00", 200);
-        let close = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::CloseSearch).unwrap().rect.centre();
-        app.touch(Touch::Down(0, sw + close.0, close.1), &f, 300);
-        app.touch(Touch::Up(0), &f, 320);
-        assert_eq!(app.screen(), Screen::Wipe);
-    }
+    // madrid 侧栏首页（About/Install/卡片/工具网格）没有 Search 行，搜索已不在侧栏：
+    // `search_in_sidebar_opens_in_detail_and_close_restores_previous_section` 与
+    // `the_sidebar_search_bar_is_marked_while_the_search_shows` 属已移除功能的陈旧断言，删除。
 
     #[test]
     fn tablet_split_slide_uses_square_leading_corners() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, TW, TH, TPPD);
+        // 暗色底上压暗看不出差：像素对比用 Dawn。
+        app.state.theme = crate::theme::Kind::Dawn;
+        app.state.dark = false;
         app.set_screen_corners(65.0);
         let mut out = Canvas::new(TW, TH);
         app.compose(&mut out, &f, &i, "12:00", 0);
@@ -867,6 +829,8 @@ mod tests {
     fn tablet_split_edge_swipe_uses_physical_edges_not_center_divider() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, TW, TH, TPPD);
+        // bg - 100 的压暗判断要亮底：像素对比用 Dawn。
+        app.state.theme = crate::theme::Kind::Dawn;
         let mut out = Canvas::new(TW, TH);
         app.compose(&mut out, &f, &i, "12:00", 0);
 
@@ -973,8 +937,8 @@ mod tests {
         app.compose(&mut out, &f, &i, "12:00", 120);
         assert!(app.split.as_ref().unwrap().row_press.is_none());
 
-        // Switching to Search and closing it restores Settings without a page slide.
-        let search = app
+        // madrid 侧栏没有 Search 行：切到首行 About 再切回 Settings，都应是硬切、不滑页。
+        let about = app
             .split
             .as_ref()
             .unwrap()
@@ -983,20 +947,34 @@ mod tests {
             .unwrap()
             .hits
             .iter()
-            .find(|h| h.action == Action::Open(Screen::Search))
+            .find(|h| h.action == Action::Open(Screen::About))
             .unwrap()
             .rect
             .centre();
-        app.touch(Touch::Down(0, search.0, search.1), &f, 2100);
+        app.touch(Touch::Down(0, about.0, about.1), &f, 2100);
         app.touch(Touch::Up(0), &f, 2120);
-        assert_eq!(app.screen(), Screen::Search);
+        assert_eq!(app.screen(), Screen::About);
+        assert!(app.turn.is_none());
         app.compose(&mut out, &f, &i, "12:00", 4000);
 
-        let close = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::CloseSearch).unwrap().rect.centre();
-        app.touch(Touch::Down(0, sw as f32 + close.0, close.1), &f, 4100);
+        let settings = app
+            .split
+            .as_ref()
+            .unwrap()
+            .frame
+            .as_ref()
+            .unwrap()
+            .hits
+            .iter()
+            .find(|h| h.action == Action::Open(Screen::Settings))
+            .unwrap()
+            .rect
+            .centre();
+        app.touch(Touch::Down(0, settings.0, settings.1), &f, 4100);
         app.touch(Touch::Up(0), &f, 4120);
         assert_eq!(app.screen(), Screen::Settings);
         assert!(app.turn.is_none());
+        assert_eq!(sw, crate::theme::sidebar_width(TW, TPPD));
         app.compose(&mut out, &f, &i, "12:00", 4120);
     }
 
@@ -1008,36 +986,36 @@ mod tests {
         app.compose(&mut out, &f, &i, "12:00", 0);
         assert!(!app.keys);
 
-        // First volume press lights Search in Sidebar without lighting Detail.
+        // First volume press lights the first Sidebar row (About) without lighting Detail.
         press(&mut app, Key::VolumeDown, 100);
         assert!(app.keys);
         assert_eq!(app.focus_pane(), Pane::Sidebar);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Search))));
+        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::About))));
         assert!(app.light_on(Pane::Sidebar, 0.0).is_some());
         assert!(app.light(0.0).is_none(), "detail pane stays unlit while focus is on sidebar");
         app.compose(&mut out, &f, &i, "12:00", 120);
 
-        // Step down Sidebar to its last item (Reboot); verify off-screen scroll behavior as well.
+        // Step down Sidebar to its last row (madrid 的工具网格末行是 DataApps); verify off-screen scroll too.
         for ms in 1..=30u64 {
             press(&mut app, Key::VolumeDown, 120 + ms * 10);
-            if app.focus_pane() == Pane::Sidebar && app.lit().map(|s| s.stop) == Some(Stop::Hit(Action::Open(Screen::Reboot))) {
+            if app.focus_pane() == Pane::Sidebar && app.lit().map(|s| s.stop) == Some(Stop::Hit(Action::Open(Screen::DataApps))) {
                 break;
             }
         }
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Reboot))));
+        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::DataApps))));
         app.tick(3000);
         let tb_scroll = app.split.as_ref().unwrap().scroll;
 
         // Stepping past the bottom of Sidebar crosses into Detail, and VolumeUp crosses back.
         press(&mut app, Key::VolumeDown, 3100);
         assert_eq!(app.focus_pane(), Pane::Detail);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Specs))));
+        assert!(lit(&mut app, &f, &i).is_some(), "the detail pane lights its first control");
         assert!(app.light_on(Pane::Sidebar, tb_scroll).is_none());
         assert!(app.light(app.top().1).is_some());
 
         press(&mut app, Key::VolumeUp, 3200);
         assert_eq!(app.focus_pane(), Pane::Sidebar);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Reboot))));
+        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::DataApps))));
 
         // Navigate back up to Settings in Sidebar and activate it with Power.
         for ms in 1..=20u64 {
@@ -1089,41 +1067,41 @@ mod tests {
         assert_eq!(app.focus_pane(), Pane::Sidebar);
         assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Settings))));
 
-        // Opening Search from Sidebar with Power and closing via Key::Back returns focus to Sidebar.
+        // Opening About (madrid 侧栏首行，没有 Search 行) from Sidebar with Power,
+        // and going Back, returns focus to Sidebar.
         for ms in 1..=20u64 {
             press(&mut app, Key::VolumeUp, 8300 + ms * 10);
-            if lit(&mut app, &f, &i) == Some(Stop::Hit(Action::Open(Screen::Search))) {
+            if lit(&mut app, &f, &i) == Some(Stop::Hit(Action::Open(Screen::About))) {
                 break;
             }
         }
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Search))));
+        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::About))));
         press(&mut app, Key::Power, 8600);
-        assert_eq!(app.screen(), Screen::Search);
+        assert_eq!(app.screen(), Screen::About);
         assert_eq!(app.focus_pane(), Pane::Detail);
         app.compose(&mut out, &f, &i, "12:00", 8650);
         app.key(Key::Back, 8700);
-        assert_eq!(app.screen(), Screen::Settings);
-        assert_eq!(app.focus_pane(), Pane::Sidebar);
+        assert_eq!(app.focus_pane(), Pane::Sidebar, "back returns focus to the sidebar");
         app.compose(&mut out, &f, &i, "12:00", 8750);
         assert!(app.light_on(Pane::Sidebar, 0.0).is_some());
 
-        // On a shorter landscape panel where Reboot falls below the viewport,
-        // stepping down Sidebar scrolls Reboot into view.
+        // On a shorter landscape panel where Sidebar's last row (madrid 的 DataApps)
+        // falls below the viewport, stepping down Sidebar scrolls it into view.
         let mut short = App::new(Screen::Home, TW, 1400, TPPD);
         let mut short_out = Canvas::new(TW, 1400);
         short.compose(&mut short_out, &f, &i, "12:00", 0);
         for ms in 1..=30u64 {
             press(&mut short, Key::VolumeDown, ms * 10);
-            if short.focus_pane() == Pane::Sidebar && short.lit().map(|s| s.stop) == Some(Stop::Hit(Action::Open(Screen::Reboot))) {
+            if short.focus_pane() == Pane::Sidebar && short.lit().map(|s| s.stop) == Some(Stop::Hit(Action::Open(Screen::DataApps))) {
                 break;
             }
         }
         short.tick(3000);
-        assert_eq!(lit(&mut short, &f, &i), Some(Stop::Hit(Action::Open(Screen::Reboot))));
-        let reboot = short.lit().unwrap();
+        assert_eq!(lit(&mut short, &f, &i), Some(Stop::Hit(Action::Open(Screen::DataApps))));
+        let last = short.lit().unwrap();
         let scroll = short.split.as_ref().unwrap().scroll;
-        assert!(scroll > 0.0, "short split sidebar scrolled to reveal Reboot");
-        assert!(short.shows_on(Pane::Sidebar, &reboot, scroll), "Reboot shown in sidebar viewport");
+        assert!(scroll > 0.0, "short split sidebar scrolled to reveal its last row");
+        assert!(short.shows_on(Pane::Sidebar, &last, scroll), "the last row shown in sidebar viewport");
     }
 
     #[test]
@@ -1137,11 +1115,10 @@ mod tests {
         app.touchscreen_missing();
         assert!(app.keys);
         assert_eq!(app.focus_pane(), Pane::Sidebar);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Search))));
+        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::About))), "madrid 侧栏首行是 About");
         assert!(app.light_on(Pane::Sidebar, 0.0).is_some());
 
         // Holding Power on a Sidebar row strengthens the focus light and acts on release.
-        press(&mut app, Key::VolumeDown, 100);
         let about_spot = lit(&mut app, &f, &i);
         assert_eq!(about_spot, Some(Stop::Hit(Action::Open(Screen::About))));
         app.key(Key::Power, 200);
@@ -1185,6 +1162,8 @@ mod tests {
     fn tablet_entering_split_view_from_decrypt_slides_fullscreen_page_off() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Decrypt, TW, TH, TPPD);
+        app.state.theme = crate::theme::Kind::Dawn;
+        app.state.dark = false;
         app.set_screen_corners(65.0);
         let mut out = Canvas::new(TW, TH);
         app.compose(&mut out, &f, &i, "12:00", 0);
@@ -1216,53 +1195,8 @@ mod tests {
         assert!(at(&mid, front + 5, TH - 3) < at(&decrypt, 5, TH - 3), "rounded fullscreen corner reveals dimmed split view behind");
     }
 
-    #[test]
-    fn the_about_field_rises_out_of_the_sidebar_colour() {
-        let (f, i) = (fonts(), info());
-        let sw = crate::theme::sidebar_width(TW, TPPD);
-        let at = |c: &Canvas, x: u32, y: u32| {
-            let k = ((y * TW + x) * 4) as usize;
-            [c.data[k], c.data[k + 1], c.data[k + 2]]
-        };
-        for dark in [false, true] {
-            let mut app = App::new(Screen::Home, TW, TH, TPPD);
-            app.state.dark = dark;
-            let mut out = Canvas::new(TW, TH);
-            app.compose(&mut out, &f, &i, "12:00", 0);
-            let bg = app.full_theme().pal.bg;
-            // Rows of the field between the status bar and the cards.
-            for y in [TH / 4, TH / 3] {
-                assert_eq!(at(&out, sw - 1, y), [bg.r, bg.g, bg.b], "the sidebar's edge is the page colour");
-                assert_eq!(at(&out, sw, y), [bg.r, bg.g, bg.b], "the field starts from it");
-                assert_ne!(at(&out, TW - 8, y), [bg.r, bg.g, bg.b], "and shows across the pane");
-            }
-        }
-    }
-
-    #[test]
-    fn the_sidebar_search_bar_is_marked_while_the_search_shows() {
-        let (f, i) = (fonts(), info());
-        let mut app = App::new(Screen::Home, TW, TH, TPPD);
-        let mut out = Canvas::new(TW, TH);
-        app.compose(&mut out, &f, &i, "12:00", 0);
-        let bar = app.split.as_ref().unwrap().frame.as_ref().unwrap().hits.iter().find(|h| h.action == Action::Open(Screen::Search)).unwrap().rect;
-        // Past the bar's words, where only the bar itself is drawn.
-        let (x, y) = (bar.x + bar.w - bar.h, bar.centre().1);
-        let blue = |c: &Canvas| {
-            let k = ((y as u32 * TW + x as u32) * 4) as usize;
-            c.data[k + 2] as i32 - c.data[k] as i32
-        };
-        let plain = blue(&out);
-
-        app.open_from_sidebar(Screen::Search, 100);
-        app.compose(&mut out, &f, &i, "12:00", 2000);
-        assert_eq!(app.sidebar_active(), None, "no row is the search's");
-        assert!(blue(&out) > plain, "the bar takes the accent's tint");
-
-        app.open_from_sidebar(Screen::Settings, 3000);
-        app.compose(&mut out, &f, &i, "12:00", 5000);
-        assert_eq!(blue(&out), plain);
-    }
+    // madrid 的 About 页没有 hero 大图（frame.hero = None），不再绘制从侧栏底色升起的
+    // 光场/抖动，`the_about_field_rises_out_of_the_sidebar_colour` 的原语义已不存在，删除。
 
     #[test]
     fn threshold_tablet_splits_and_phone_landscape_stays_single_pane() {

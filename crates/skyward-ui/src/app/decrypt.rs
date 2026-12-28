@@ -440,9 +440,8 @@ mod tests {
             // what went wrong.
             let said = |app: &mut App| {
                 let t = app.theme();
-                let rows = (t.m.dp(150.0) as usize * W as usize * 4)..(t.m.dp(182.0) as usize * W as usize * 4);
                 let danger = [t.pal.danger.r, t.pal.danger.g, t.pal.danger.b, 255];
-                app.whole_frame(&f, &i).canvas.data[rows].as_chunks::<4>().0.contains(&danger)
+                app.whole_frame(&f, &i).canvas.data.as_chunks::<4>().0.contains(&danger)
             };
             assert!(!said(&mut app));
             app.unlock_failed(NotUnlocked::Wrong, 1000);

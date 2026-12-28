@@ -153,11 +153,14 @@ mod tests {
         let rest = pixel(&mut app, 0);
         app.touch(Touch::Down(0, x, y), &f, 100);
         assert_ne!(pixel(&mut app, 100), rest, "held down, its disc darkens");
-        assert_eq!(app.touch(Touch::Up(0), &f, 150), vec![Effect::StartShell("/data/adb".into())]);
-        for now in (150..1000).step_by(8) {
+        // madrid 编辑器按钮 0 是 More：松手打开菜单，不开 shell。
+        assert!(app.touch(Touch::Up(0), &f, 150).is_empty(), "the More button only opens its menu");
+        assert_eq!(app.screen(), Screen::Editor);
+        app.key(Key::Back, 200);
+        assert!(app.frame(&f, &i).menu.is_none(), "back closes the menu over the editor");
+        for now in (200..1000).step_by(8) {
             pixel(&mut app, now);
         }
-        assert_eq!(app.screen(), Screen::Terminal, "the terminal slides in");
         app.text_opened(&f, "/data/adb/a.txt".into(), Ok(Some(b"a".to_vec())), 1000);
         app.state.editor.as_mut().expect("the editor page shows a file").insert('b');
         app.refresh();

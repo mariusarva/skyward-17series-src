@@ -513,7 +513,11 @@ mod tests {
         let mut state = State::default();
         kept.apply(&mut state);
         assert_eq!(state.brightness, 0.1, "a tenth of the panel's normal maximum");
-        assert_eq!(Settings::of(&state), kept, "which the file holds as it was read");
+        // 旧文件没写 theme / accent：madrid 按 light 的 Dawn 与默认 Accent::Theme 补齐。
+        let mut want = kept.clone();
+        want.theme = "dawn".into();
+        want.accent = "theme".into();
+        assert_eq!(Settings::of(&state), want, "which the file holds as it was read");
         let place = slider_place(state.brightness);
         assert!((0.49..0.5).contains(&place), "the slider shows it just short of its middle: {place}");
     }

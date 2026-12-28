@@ -476,8 +476,8 @@ mod tests {
         app.install(Event::Overwriting, 0);
         app.install(Event::Progress(Stage::Writing { done: 1 << 30, total: 7 << 30 }), 0);
         assert!(matches!(app.state.install, Install::Updating { overwriting: true, stage: Some(_), .. }));
-        let shown = app.frame(&f, &i).hits.len();
-        assert_eq!(shown, 0, "nothing on the page to tap while installing");
+        let shown = app.frame(&f, &i).hits.iter().filter(|h| h.action != Action::Back).count();
+        assert_eq!(shown, 0, "madrid 的安装中页面只有一个取消（Back）项，没有别的可点");
         app.key(Key::Back, 0);
         assert_eq!(app.screen(), Screen::Installing);
         assert_eq!(toast_due(&app, 0), Some(TOAST_MS), "it says why");
@@ -725,7 +725,7 @@ mod tests {
         app.install(Event::Progress(Stage::Script { thousandths: 500 }), 1000);
         assert_eq!(app.state.install, Install::Scripting { stage: Some(Stage::Script { thousandths: 500 }), running: true });
         let fr = app.frame(&f, &i);
-        assert!(fr.hits.is_empty(), "nothing on the page to tap while the script runs");
+        assert!(fr.hits.iter().all(|h| h.action == Action::Back), "madrid 的脚本运行中页面只留一个取消（Back）项");
         assert_eq!(fr.rows.as_ref().map(Rows::count), Some(3), "a row to each line it showed");
         app.key(Key::Back, 1000);
         assert_eq!(app.screen(), Screen::Installing, "a script running keeps the page");
