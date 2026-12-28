@@ -413,6 +413,20 @@ changed_sent = "Файл змінився під час надсилання. Н
 changed_read = "Файл змінився під час читання. Виберіть його ще раз."
 
 [wlan]
+manual_ip_hint = "Type the address, then Apply. Tap a row to choose what to type."
+startup = "At startup"
+auto_join = "Connect automatically"
+keep_password = "Keep passwords"
+startup_note = "When on, the WLAN comes up as the recovery starts and joins the network it kept; a network joined on the page is kept with its password."
+manual_ip = "Manual IP"
+manual_ip_on = "Manual"
+manual_ip_off = "Automatic (DHCP)"
+manual_ip_note = "No DHCP: the address below is used as it is. DNS left empty takes the gateway."
+address = "Address"
+mask = "Mask"
+gateway = "Gateway"
+dns = "DNS"
+apply = "Apply"
 turn_on_note = "Коли ввімкнено, оновлення системи та нові версії Skyward можна завантажувати через Wi-Fi."
 cant_turn_on = "Не вдалося ввімкнути Wi-Fi: {why}"
 turning_on_wlan = "Увімкнення Wi-Fi"
@@ -562,6 +576,8 @@ save_to = "Зберегти в"
 temporary = "Тимчасова папка"
 temporary_note = "/skyward/run/logs, звідки adb pull копіює на комп’ютер"
 folder = "Папка Skyward/logs"
+persist = "Розділ persist"
+persist_note = "/mnt/vendor/persist/skyward/logs/export, не потребує розблокування; комп’ютер прочитає його після перезавантаження"
 note = "Кожен експорт зберігається в папці, названій за часом його створення, разом із файлом device.txt, де вказано модель, версію системи та стан запуску. Після перезапуску тимчасова папка спорожніє."
 export = "Експортувати"
 
@@ -572,6 +588,7 @@ failed = "Не вдалося зберегти знімок екрана: {why}"
 not_kept = "Відкладені знімки екрана не потрапили в галерею: {why}"
 
 [confirm]
+keep_lock = "Slide to keep it"
 install = "Проведіть, щоб встановити"
 repair = "Проведіть, щоб виправити"
 change = "Проведіть, щоб змінити"
@@ -594,6 +611,7 @@ switch_and_reboot = "Проведіть, щоб перемкнути й пере
 remove = "Проведіть, щоб видалити"
 
 [page]
+modules = "Модулі"
 home = "Головна"
 wlan = "Wi-Fi"
 decrypt = "Розшифрування"
@@ -653,6 +671,9 @@ both_slots = "Нова версія записується в розділ recov
 reboot_to_use = "Після оновлення перезапустіть телефон у режим відновлення, щоб користуватися новою версією."
 
 [settings]
+decrypt_secion = "Decrypt"
+remember_lock = "Keep the screen lock"
+remember_lock_note = "When on, the screen lock that opened the data partition opens it by itself at every start. Turn it off here to stop keeping it; it is turned on at the decrypt page."
 light_mode = "Світла тема"
 dark_mode = "Темна тема"
 brightness = "Яскравість"
@@ -715,6 +736,11 @@ free_of = "Вільно {free} з {total}"
 total_unmounted = "Усього {total} · розділ data не змонтовано"
 
 [decrypt]
+remember_lock = "Remember the screen lock"
+remember_lock_note = "When on, the screen lock entered here is kept on this phone, root's alone to read, and used to open the data partition the next time this page shows."
+kept_lock_in_use = "Opening with the screen lock kept..."
+lock_kept = "Screen lock kept"
+lock_not_kept = "Screen lock not kept"
 data_partition = "Розшифрувати розділ data"
 reading_lock = "Визначення типу блокування екрана"
 decrypted = "Розділ data розшифровано"
@@ -1593,3 +1619,22 @@ none = "Тут немає чого встановлювати"
 no_usb_drive = "USB-накопичувача немає"
 connect_usb_drive = "Під’єднайте USB-накопичувач через OTG, щоб побачити тут його файли."
 usb_drive_format = "Використовуйте USB-накопичувач, відформатований у FAT32 або exFAT. {why}"
+
+[modules]
+modules = "Модулі"
+none = "Модулів не встановлено"
+unreadable = "Не вдається прочитати модулі"
+enabled = "Увімк."
+disabled = "Вимк."
+remove = "Видалити під час наступного запуску"
+remove_note = "Його буде видалено під час наступного запуску."
+remove_marked = "Позначено до видалення"
+about = "Опис"
+
+[dataapps]
+title = "Apps"
+none = "No apps are installed"
+unreadable = "The apps can't be read"
+uninstall = "Uninstall"
+ask = "Uninstall {name}? Its data goes with it."
+waiting = "Reading the apps…"

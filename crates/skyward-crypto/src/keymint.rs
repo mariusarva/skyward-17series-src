@@ -12,6 +12,7 @@ const DEVICE: &str = "android.hardware.security.keymint.IKeyMintDevice";
 const OPERATION: &str = "android.hardware.security.keymint.IKeyMintOperation";
 
 const GET_HARDWARE_INFO: u32 = 1;
+const GENERATE_KEY: u32 = 4;
 const UPGRADE_KEY: u32 = 6;
 const CONVERT_STORAGE_KEY: u32 = 13;
 const GET_KEY_CHARACTERISTICS: u32 = 14;
@@ -35,13 +36,17 @@ const NONCE_BYTES: usize = 12;
 /// the phone's own firmware and has to be renewed before it will be used.
 const KEY_REQUIRES_UPGRADE: i32 = -62;
 
+const PURPOSE_ENCRYPT: i32 = 0;
 const PURPOSE_DECRYPT: i32 = 1;
 const BLOCK_MODE_GCM: i32 = 32;
 const PADDING_NONE: i32 = 1;
+const ALGORITHM_AES: i32 = 32;
 
 /// What a key parameter is tagged with. The high bits say which kind of
 /// value follows, which is why the numbers look arbitrary.
 const TAG_PURPOSE: i32 = 536_870_913;
+const TAG_ALGORITHM: i32 = 268_435_458;
+const TAG_KEY_SIZE: i32 = 268_435_461;
 const TAG_BLOCK_MODE: i32 = 536_870_916;
 const TAG_PADDING: i32 = 536_870_918;
 const TAG_MAC_LENGTH: i32 = 805_307_371;
@@ -54,6 +59,7 @@ const VALUE_KEY_PURPOSE: i32 = 7;
 const VALUE_INTEGER: i32 = 11;
 const VALUE_BLOB: i32 = 14;
 const VALUE_BLOCK_MODE: i32 = 2;
+const VALUE_ALGORITHM: i32 = 1;
 
 /// The tag's value and which arm it is written as.
 enum Value<'a> {
@@ -251,6 +257,77 @@ impl<'a> KeyMint<'a> {
         }
         parameter(call, TAG_NONCE, Value::Blob(nonce));
         parameter(call, TAG_PURPOSE, Value::Enum(VALUE_KEY_PURPOSE, PURPOSE_DECRYPT));
+    }
+
+    /// Seal `plain` with the key service: a key it keeps of its own, bound to
+    /// `app_id` and to the secure world's hardware key, which only this phone
+    /// can unwrap. What comes back is what [`gcm_decrypt`](Self::gcm_decrypt)
+    /// takes beside the ciphertext. It is what the recovery keeps a small
+    /// secret on the phone for, bound to `app_id` so that another program's
+    /// key does not open it.
+    pub fn gcm_encrypt(&self, plain: &[u8], app_id: &[u8], nonce: &[u8]) -> Result<Vec<u8>> {
+        let mut call = Parcel::call(DEVICE);
+        call.i32(PURPOSE_ENCRYPT);
+        Self::encrypt_params(&mut call, app_id);
+        // A key neither guarded by a user's screen lock nor attested: what it
+        // is bound to is what keeps it to this program and this phone.
+        call.i32(0);
+        call.none();
+        let reply = self.device.transact(GENERATE_KEY, &call).context("have the key service make a key to seal with")?;
+        let mut read = reply.read();
+        status::ok(&mut read).context("have the key service make a key to seal with")?;
+        let key_blob = read.blob().context("read the key the key service made")?;
+        let mut open = Parcel::call(DEVICE);
+        open.i32(PURPOSE_ENCRYPT);
+        open.blob(&key_blob);
+        Self::gcm_params_for(&mut open, app_id, nonce, PURPOSE_ENCRYPT);
+        open.none();
+        let reply = self.device.transact(BEGIN, &open).context("start a sealing")?;
+        let mut read = reply.read();
+        status::ok(&mut read).context("start a sealing")?;
+        read.structure().context("read what the key service answered")?;
+        read.i64().context("read the sealing's challenge")?;
+        for _ in 0..read.i32().unwrap_or(0).max(0) {
+            let end = read.structure().context("read a parameter the sealing came back with")?;
+            read.go(end)?;
+        }
+        let operation = match read.object().context("read the sealing the key service opened")? {
+            Some(h) => Handle::hold(reply.binder(), h)?,
+            None => anyhow::bail!("the key service opened no sealing"),
+        };
+        let mut sealed = self.update(&operation, plain)?;
+        sealed.extend_from_slice(&self.finish(&operation)?);
+        // The key is kept on: what was sealed with it is opened with it, and
+        // the service hands a key back as the bytes it is kept as.
+        Ok(sealed)
+    }
+
+    /// What the key service has to be told to make a key to seal with: how it
+    /// is used, what it is bound to, and that it is an AES key to be used as
+    /// it is, not as one the phone's hardware wraps.
+    fn encrypt_params(call: &mut Parcel, app_id: &[u8]) {
+        call.i32(3);
+        parameter(call, TAG_PURPOSE, Value::Enum(VALUE_KEY_PURPOSE, PURPOSE_ENCRYPT));
+        parameter(call, TAG_ALGORITHM, Value::Enum(VALUE_ALGORITHM, ALGORITHM_AES));
+        parameter(call, TAG_KEY_SIZE, Value::Integer(256));
+        parameter(call, TAG_BLOCK_MODE, Value::Enum(VALUE_BLOCK_MODE, BLOCK_MODE_GCM));
+        parameter(call, TAG_PADDING, Value::Enum(VALUE_PADDING_MODE, PADDING_NONE));
+        if !app_id.is_empty() {
+            parameter(call, TAG_APPLICATION_ID, Value::Blob(app_id));
+        }
+    }
+
+    /// As [`gcm_params`](Self::gcm_params), for either purpose.
+    fn gcm_params_for(call: &mut Parcel, app_id: &[u8], nonce: &[u8], purpose: i32) {
+        call.i32(if app_id.is_empty() { 5 } else { 6 });
+        parameter(call, TAG_BLOCK_MODE, Value::Enum(VALUE_BLOCK_MODE, BLOCK_MODE_GCM));
+        parameter(call, TAG_PADDING, Value::Enum(VALUE_PADDING_MODE, PADDING_NONE));
+        parameter(call, TAG_MAC_LENGTH, Value::Integer(128));
+        if !app_id.is_empty() {
+            parameter(call, TAG_APPLICATION_ID, Value::Blob(app_id));
+        }
+        parameter(call, TAG_NONCE, Value::Blob(nonce));
+        parameter(call, TAG_PURPOSE, Value::Enum(VALUE_KEY_PURPOSE, purpose));
     }
 
     /// Open a decryption with the key service and keep hold of it.

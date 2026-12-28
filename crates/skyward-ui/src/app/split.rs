@@ -10,6 +10,8 @@ pub(super) fn sidebar_section(screen: Screen, of_restore: bool) -> Option<Screen
         Screen::Update => Some(Screen::Update),
         Screen::Slot => Some(Screen::Slot),
         Screen::Systems => Some(Screen::Systems),
+        Screen::Modules | Screen::ModuleInfo => Some(Screen::Modules),
+        Screen::DataApps | Screen::DataAppInfo => Some(Screen::DataApps),
         Screen::Wlan | Screen::WlanPassword | Screen::WlanNetwork | Screen::WlanAdd => Some(Screen::Wlan),
         Screen::Install | Screen::Choose(_) | Screen::Installing => Some(Screen::Install),
         Screen::Backup => Some(Screen::Backup),
@@ -17,6 +19,7 @@ pub(super) fn sidebar_section(screen: Screen, of_restore: bool) -> Option<Screen
         Screen::Restore | Screen::RestoreBackup => Some(Screen::Restore),
         Screen::Mount => Some(Screen::Mount),
         Screen::Decrypt => Some(Screen::Decrypt),
+        Screen::Charge => Some(Screen::Charge),
         Screen::Wipe | Screen::FactoryReset | Screen::Erase => Some(Screen::Wipe),
         Screen::Advanced
         | Screen::Files

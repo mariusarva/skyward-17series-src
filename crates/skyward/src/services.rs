@@ -20,8 +20,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// A program that ends sooner than this after starting waits this long
-/// before it is started again.
+/// before it is started again, and one that keeps doing so waits longer each
+/// time: a program this recovery cannot run as it starts it would otherwise
+/// cost a start every second, and write a line a second in the kernel log and
+/// in the phone's own.
 const RESTART_DELAY: Duration = Duration::from_secs(1);
+const RESTART_WAITS: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+];
 
 /// How long a program gets to become what it says it will be.
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -412,6 +422,7 @@ fn ready(s: &Service) -> Result<()> {
 }
 
 fn supervise(s: &Service, who: &Credentials, given: &Given) -> ! {
+    let mut waits = 0;
     loop {
         let started = Instant::now();
         let ended = match running(&s.path) {
@@ -424,7 +435,14 @@ fn supervise(s: &Service, who: &Credentials, given: &Given) -> ! {
         };
         let _ = skyward_sys::kmsg(&line);
         if started.elapsed() < RESTART_DELAY {
-            thread::sleep(RESTART_DELAY);
+            // It ends sooner than it could have been ready: something this
+            // recovery gives it is not what it wants, and starting it at the
+            // same pace again only costs the phone. The wait grows.
+            let wait = RESTART_WAITS[waits.min(RESTART_WAITS.len() - 1)];
+            waits += 1;
+            thread::sleep(wait);
+        } else {
+            waits = 0;
         }
     }
 }

@@ -50,6 +50,8 @@ mod input;
 mod install;
 mod keys;
 mod manager;
+pub mod dataapp;
+mod modules;
 mod mount;
 mod nav;
 mod power;
@@ -77,6 +79,8 @@ pub use filesystem::*;
 pub use frame::*;
 pub use install::*;
 pub use manager::*;
+pub use dataapp::*;
+pub use modules::*;
 pub use mount::*;
 pub use prefs::*;
 pub use reboot::*;
@@ -112,6 +116,8 @@ pub enum Screen {
     About,
     Specs,
     /// How long the screen stays on with nothing touched.
+    /// What the charger gives, and how fast the phone is let to charge.
+    Charge,
     ScreenOff,
     /// Finding a feature or partition by name, typed on the screen's own
     /// keyboard.
@@ -177,6 +183,14 @@ pub enum Screen {
     /// The installed system and the one Skyward installed beside it: which
     /// of them starts, switching between them, and taking the other away.
     Systems,
+    /// The modules the phone's own system loads, and switching one on or off.
+    Modules,
+    /// One module, and what can be done with it.
+    ModuleInfo,
+    /// The apps the owner installed in the data partition.
+    DataApps,
+    // One app, with what it holds and the way to take it off.
+    DataAppInfo,
     /// The phone's own fastbootd serving the computer's fastboot, and where
     /// to go from it. Its only page, worked with the keys: the partitions
     /// the touchscreen runs from are left out while fastbootd rewrites
@@ -260,7 +274,13 @@ pub enum Confirm {
     RemoveSystem,
     /// Install the system the installer holds with the room chosen.
     InstallSystem,
+    /// Keep the screen lock on the phone, which the decrypt page asks for
+    /// with a slide of its own: what it puts at risk is said first.
+    KeepLock,
+    /// Take the app the list shows off the phone.
+    DataAppRemove,
 }
+
 
 /// What a control does when touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -284,6 +304,21 @@ pub enum Action {
     Slider(Slider),
     /// Mount or unmount the mount page's partition at this index.
     MountToggle(usize),
+    /// Open what can be done with the module at this place in the list.
+    ModuleOpen(usize),
+    /// Switch the module at this place on or off.
+    ModuleToggle(usize),
+    /// Mark the module at this place to go at the next start, or take the
+    /// mark off.
+    ModuleRemove(usize),
+    /// Take the app at this place in the list off the phone.
+    // Open one app in the list on its own page.
+    DataAppOpen(usize),
+    DataAppRemove(usize),
+    /// Turn manual addressing on or off for the network joined.
+    /// Apply the address set typed on the page.
+    /// Type into one of the address set's fields.
+    // Put the address keyboard away and go back to the full WLAN page.
     /// A swipe-to-confirm track; dragging the knob to the far end confirms.
     Confirm(Confirm),
     /// The pattern grid on the unlock page.
@@ -506,9 +541,58 @@ pub enum Shot {
     Held,
 }
 
+/// Where the logs an export is asked for go: the recovery's own memory, which
+/// is gone at the next start; internal storage, which waits for the data
+/// partition to open; or persist, the partition the phone leaves unencrypted,
+/// which a computer reads after a restart into the system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogsTo {
+    /// `/skyward/run/logs`, in the recovery's memory.
+    Temporary,
+    /// `Skyward/logs` in internal storage, once the owner's files open.
+    Storage,
+    /// `/mnt/vendor/persist/skyward/logs/export`, which needs no unlocking.
+    Persist,
+}
+
+impl LogsTo {
+    /// The place at `index` in the list the logs page shows, in its order.
+    pub fn at(index: usize) -> LogsTo {
+        match index {
+            1 => LogsTo::Storage,
+            2 => LogsTo::Persist,
+            _ => LogsTo::Temporary,
+        }
+    }
+
+    /// Where `index` sits in that list.
+    pub fn index(self) -> usize {
+        match self {
+            LogsTo::Temporary => 0,
+            LogsTo::Storage => 1,
+            LogsTo::Persist => 2,
+        }
+    }
+}
+
+/// A line about the panel for the recovery's own error log, which the phone
+/// keeps on an unencrypted partition: what lights it and what darkens it,
+/// so a start on a real phone can be followed. The tests say nothing.
+pub(super) fn tell(text: &str) {
+    #[cfg(not(test))]
+    eprintln!("{text}");
+    #[cfg(test)]
+    let _ = text;
+}
+
 /// Work the runtime carries out on the UI's behalf.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
+    /// Read the charger again, so the page shows what it gives now.
+    ChargeWatch,
+    /// Start the recovery again so the chosen step takes: the services it
+    /// settles are chosen only as the recovery starts.
+    ChargeStep(ChargeMode),
     Reboot(Target),
     /// A short tap of the vibration motor.
     Haptic,
@@ -572,6 +656,10 @@ pub enum Effect {
     /// knows, telling what waits with [`App::data_waiting`] or why it did
     /// not open with [`App::data_failed`].
     OpenData,
+    /// Keep the screen lock that opens the user's files from now on, or stop
+    /// keeping one: off takes out what is kept, and leaves the mark that keeps
+    /// the switch off at the next start.
+    Remember(bool),
     /// Open the own files of `user` with what they entered at their screen
     /// lock, telling what still waits with [`App::data_waiting`] or why it
     /// did not open with [`App::unlock_failed`]; a wait the phone's secure
@@ -654,9 +742,9 @@ pub enum Effect {
     /// reset, which tells as erasing tells.
     Filesystem { name: String, action: FsAction },
     /// Save the logs chosen, with what is known of the phone, into a
-    /// folder of their own in internal storage or the temporary folder,
-    /// saying where with [`App::report`].
-    ExportLogs { logs: Vec<Log>, storage: bool },
+    /// folder of their own where `into` says, saying where with
+    /// [`App::report`].
+    ExportLogs { logs: Vec<Log>, into: LogsTo },
     /// Look which of the logs that are not always there the phone has
     /// now, telling with [`App::set_log_sources`].
     ReadLogSources,
@@ -683,6 +771,26 @@ pub enum Effect {
     StopBackup,
     /// Read where the update stands, telling it with [`App::set_update`].
     ReadUpdate,
+    /// Read the modules the phone's own system loads, telling them with
+    /// [`App::set_modules`].
+    ReadModules,
+    /// Switch the module named on or off, which the phone's own system reads
+    /// as a `disable` file in its folder.
+    ModuleSwitch(String, bool),
+    /// Mark the module named to go at the next start, or take the mark off.
+    ModuleRemove(String, bool),
+    /// Read the apps installed in the data partition, telling them with
+    /// [`App::set_apps`].
+    ReadDataApps,
+    /// Take the app off: its folder in `/data/app` and what it kept in
+    /// `/data/data`.
+    DataAppRemove(String, String),
+    /// Turn manual addressing on or off; off goes back to asking DHCP.
+    /// Give the network joined this address set, without asking DHCP for one.
+    /// The WLAN is turned on as the recovery starts, or not.
+    WlanAuto(bool),
+    /// A network joined is kept for the starts after, or not.
+    WlanKeep(bool),
     /// Turn the WLAN on or off; how it stands comes back with
     /// [`App::set_wlan`].
     Wlan(bool),
@@ -946,6 +1054,12 @@ const BACKLIGHT_STEP_MS: u64 = 8;
 /// second tap of a wake habit, or the hand reaching for a phone whose
 /// screen an install just lit, should not act. Android's double-tap window.
 const WAKE_GUARD_MS: u64 = 400;
+/// Just after the panel goes off, a key is taken as the same push being
+/// reported a second time: this phone's power key comes from more than one
+/// input device, and the events of one push reach the pages in a single
+/// batch, so the press that follows the one which turned the panel off
+/// must not light it again.
+const SLEEP_GUARD_MS: u64 = 40;
 /// A volume key held this long moves the light again, then once every
 /// [`REPEAT_MS`], as the system repeats a key held; a key of the on-screen
 /// keyboard that erases or moves the cursor types again at the same pace.
@@ -1369,6 +1483,9 @@ pub struct App {
     /// When the panel last lit from dark, for the brief guard that keeps a
     /// stray touch or key from acting on a page just put up.
     woke_at: Option<u64>,
+    /// When the panel last went off, for the brief guard that keeps the rest
+    /// of one push's keys from lighting it again.
+    slept_at: Option<u64>,
     /// The panel at full brightness, or easing to the dim level it takes
     /// shortly before going off.
     bright: Fade,
@@ -1420,6 +1537,10 @@ pub struct App {
     /// How round the screen's corners are, in pixels.
     corners: f32,
     dirty: bool,
+    /// How many times the page has been laid out again since the start, and
+    /// how many times a frame went to the panel: what a phone that draws more
+    /// frames than its pages need shows, one frame's line at a time.
+    refreshes: u64,
     w: u32,
     h: u32,
     px_per_dp: f32,
@@ -1480,6 +1601,7 @@ impl App {
             display_on: true,
             active: None,
             woke_at: None,
+            slept_at: None,
             bright: full_brightness(),
             curtain: Fade::shown(BRIGHTEN, DARKEN),
             darkening: None,
@@ -1501,6 +1623,7 @@ impl App {
             split,
             corners: 0.0,
             dirty: true,
+            refreshes: 0,
             w,
             h,
             px_per_dp,
@@ -1630,7 +1753,7 @@ impl App {
         // The content going dark or coming up, and the charging screen's
         // tide, move a frame at a time while the panel is lit.
         let lit = self.panel(now).is_some();
-        if moving || (lit && (self.curtain.moving(now) || self.charging.is_some())) {
+        if moving || (lit && (self.curtain.moving(now) || self.charge_tide(now))) {
             return Some(0);
         }
         let darkens = self.row_press.map(|p| p.rise).filter(|&rise| rise > now);
@@ -1765,7 +1888,7 @@ impl App {
             self.darkening = None;
             self.end_charging();
         }
-        if self.curtain.moving(now) || self.charging.is_some() {
+        if self.curtain.moving(now) || self.charge_tide(now) {
             self.dirty = true;
         }
         if self.toast.as_ref().is_some_and(|m| now >= m.1) {
@@ -1914,6 +2037,14 @@ impl App {
             sp.invalidate_frame();
         }
         self.dirty = true;
+        self.refreshes += 1;
+    }
+
+    /// How many times the page has been laid out again since the start: a
+    /// page that lays itself out every frame is one whose readings keep
+    /// changing, or one that asks for a frame it does not need.
+    pub fn refreshes(&self) -> u64 {
+        self.refreshes
     }
 
     /// What the page shows changed only in rows `first..end`: draw those

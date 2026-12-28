@@ -155,3 +155,36 @@ fn tide(m: &Metrics, level: u8, ms: u64) -> (usize, Field) {
     }
     (top, Field { cell: CELL, cols, rows, rgb })
 }
+
+/// What the charger is doing, as the runtime reads it from the kernel. A phone
+/// that does not carry the charger nodes leaves them None, and the page leaves
+/// those rows out rather than showing a figure it does not have.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChargeNow {
+    /// The power going into the battery now, in tenths of a watt.
+    pub now: Option<u32>,
+    /// The most the charger has given since it was plugged in, in tenths of a
+    /// watt: the number that says how fast this charge has run.
+    pub most: Option<u32>,
+    /// The protocol the charger negotiated, as the kernel names it: `PD_PPS`
+    /// and the like. None where the phone does not say, or where nothing is
+    /// plugged in.
+    pub protocol: Option<String>,
+    /// The most power the charger says it can give, in watts.
+    pub rated: Option<u32>,
+    /// The voltage the charger delivers, in microvolts.
+    pub volts: Option<u64>,
+    /// The current the charger delivers, in microamps.
+    pub amps: Option<u64>,
+}
+
+impl crate::app::App {
+    /// Take in what the runtime read from the charger, or None where nothing
+    /// is plugged in.
+    pub fn charging(&mut self, now: Option<ChargeNow>) {
+        if self.state.charging != now {
+            self.state.charging = now;
+            self.refresh();
+        }
+    }
+}

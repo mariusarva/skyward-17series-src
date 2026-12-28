@@ -35,8 +35,10 @@ impl App {
             self.darkening = None;
             self.curtain.set(true, now);
         }
+        self.slept_at = None;
         self.woke_at = Some(now);
         self.stir(now);
+        tell(&format!("panel on at {now}"));
     }
 
     /// A charger or a computer was attached, `cable_in`, or taken away: the
@@ -45,6 +47,7 @@ impl App {
     /// going in brings up the charging screen, over the page or on the
     /// panel lit for it, which then goes dark again.
     pub fn plugged(&mut self, now: u64, cable_in: bool) {
+        tell(&format!("cable {cable_in} at {now}"));
         if cable_in {
             let dark = !self.display_on;
             let mut shown = self.charging.take().map_or(Fade::hidden(CHARGE_SHOW, CHARGE_HIDE), |c| c.shown);
@@ -76,6 +79,12 @@ impl App {
         self.charging.as_ref().is_some_and(|c| c.shown.on)
     }
 
+    /// Whether the charging screen is on the panel or on its way there or
+    /// away: its tide moves a frame at a time, and only while it does.
+    pub(super) fn charge_tide(&self, now: u64) -> bool {
+        self.charging.as_ref().is_some_and(|c| c.shown.on || c.shown.moving(now))
+    }
+
     /// Send the charging screen away for the page, and keep the panel lit.
     pub(super) fn dismiss_charging(&mut self, now: u64) {
         if let Some(c) = &mut self.charging {
@@ -98,6 +107,8 @@ impl App {
         self.darkening = self.panel(now);
         self.curtain.set(false, now);
         self.display_on = false;
+        self.slept_at = Some(now);
+        tell(&format!("panel off at {now}"));
         self.bright = full_brightness();
         match std::mem::replace(&mut self.drag, Drag::Idle) {
             Drag::Confirm { .. } => {
@@ -567,5 +578,35 @@ mod tests {
         app.install(Event::Finished(Outcome::Cancelled), 20);
         assert!(!app.display_on());
         assert_eq!(app.state.install, Install::Idle);
+    }
+}
+
+#[cfg(test)]
+mod charging_tide {
+    use super::*;
+    use crate::app::testing::*;
+
+    #[test]
+    fn the_charging_screen_goes_and_leaves_the_page_still() {
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.tick(0);
+        app.plugged(1000, true);
+        // 插线后充电屏先亮起、显示 CHARGE_MS, 再收起。
+        for i in 0..1000u64 {
+            app.tick(1000 + i * 8);
+            app.take_dirty();
+        }
+        assert!(app.charging.is_none(), "the charging screen goes away");
+        assert!(!app.charge_tide(9000), "and its tide stops moving");
+        let refreshes = app.refreshes();
+        let mut dirty = 0;
+        for i in 1000..1125u64 {
+            app.tick(1000 + i * 8);
+            if app.take_dirty() {
+                dirty += 1;
+            }
+        }
+        assert_eq!(dirty, 0, "an idle page draws nothing once the tide has gone");
+        assert_eq!(app.refreshes(), refreshes, "and lays nothing out again");
     }
 }

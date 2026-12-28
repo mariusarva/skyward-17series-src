@@ -6,6 +6,7 @@ pub mod keystore;
 pub mod keystore2;
 pub mod locksettings;
 pub mod refused;
+pub mod seal;
 pub mod sharedsecret;
 pub mod token;
 pub mod user;

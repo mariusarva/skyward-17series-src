@@ -495,6 +495,7 @@ impl App {
     /// goes down first waits [`CHORD_MS`] for the other, or until it is let
     /// go, and then does what it does alone, as pressed when it went down.
     pub fn key(&mut self, key: Key, now: u64) -> Vec<Effect> {
+        tell(&format!("key {key:?} at {now}"));
         // Any button stops a gliding page, and brings a sliding one to rest.
         self.fling = None;
         if let Some(sp) = &mut self.split {
@@ -508,6 +509,15 @@ impl App {
             return self.screenshot(key, now);
         }
         let mut fx = self.let_chord_go(now);
+        // The drivers report one push of the power key as more than one key
+        // going down, and the pages take a batch at one reading of the clock:
+        // the presses that follow the one which turned the panel off are that
+        // same push, and light nothing back up.
+        if !self.display_on && self.slept_at.is_some_and(|at| now.saturating_sub(at) < SLEEP_GUARD_MS) {
+            tell(&format!("key {key:?} at {now}: one push reaching the page twice, nothing lit"));
+            self.button = Some((key, Press::Spent));
+            return fx;
+        }
         if !self.display_on {
             // The power key lights the dark panel, and does only that, as on
             // the phone's own system; the other keys leave it dark.

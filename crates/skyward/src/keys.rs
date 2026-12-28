@@ -41,7 +41,15 @@ pub fn found(slot: skyward_vab::Slot, libraries: Option<&Path>) -> Result<Found>
         name(&unnamed)?;
         phone = read(slot, libraries)?;
     }
-    Ok(Found { described: phone.told_of(), steps: secure::steps(&phone) })
+    // The charge step is kept with the settings. It decides which of Xiaomi's
+    // charging services are started: none in the default step, the charging
+    // service in fast, and that with the secret keeper in the fastest.
+    let mode = crate::settings::read()
+        .ok()
+        .and_then(|kept| kept.held().map(|settings| settings.charge_mode.clone()))
+        .and_then(|name| skyward_ui::app::ChargeMode::named(&name))
+        .unwrap_or_default();
+    Ok(Found { described: phone.told_of(), steps: secure::steps(&phone, mode.charging_service(), mode.secret_keeper()) })
 }
 
 /// The phone as the partitions of the slot's installed system describe it,

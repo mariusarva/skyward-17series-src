@@ -2465,6 +2465,7 @@ checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 name = "skyward"
 version = "0.6.1"
 dependencies = [
+ "aes-gcm",
  "anyhow",
  "clap",
  "evdev",
@@ -2472,6 +2473,8 @@ dependencies = [
  "httparse",
  "libc",
  "procfs",
+ "scrypt",
+ "sha2 0.10.9",
  "skyward-backup",
  "skyward-binder",
  "skyward-block",
@@ -2809,6 +2812,7 @@ dependencies = [
  "unicode-script",
  "unicode-width",
  "vt100",
+ "zip 8.6.0",
 ]
 
 [[package]]

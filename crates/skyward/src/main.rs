@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "android")]
 mod backup;
 #[cfg(target_os = "android")]
+mod charge;
 mod decrypt;
 #[cfg(target_os = "android")]
 mod filework;
@@ -19,6 +20,8 @@ mod haptics;
 mod input;
 #[cfg(target_os = "android")]
 mod keys;
+#[cfg(target_os = "android")]
+mod remember;
 #[cfg(target_os = "android")]
 mod merge;
 #[cfg(target_os = "android")]
@@ -37,6 +40,8 @@ mod secure;
 mod services;
 #[cfg(target_os = "android")]
 mod settings;
+#[cfg(target_os = "android")]
+mod timing;
 #[cfg(target_os = "android")]
 mod systems;
 #[cfg(target_os = "android")]
@@ -227,12 +232,58 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
+    // The recovery's own stderr does not reach the kernel log on this phone,
+    // so a panic or a stack overflow leaves nothing behind to read. Keep it in
+    // a file on the unencrypted partition when that is already mounted, and
+    // run the recovery on a stack of its own, larger than the one the kernel
+    // hands a service: the pages of a phoneful of apps and the panel's face
+    // are drawn deep enough to have run off the smaller one.
+    keep_stderr();
+    let handle = std::thread::Builder::new()
+        .name("skyward".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(run_main)?;
+    let outcome = match handle.join() {
+        Ok(ran) => ran,
+        Err(_) => Err(anyhow::anyhow!("the recovery stopped in its own thread")),
+    };
+    if let Err(e) = &outcome {
+        let _ = skyward_sys::kmsg(&format!("the recovery stopped with an error: {e:#}"));
+    }
+    outcome
+}
+
+/// Keep what Rust writes about a panic or an overflow where this phone can read
+/// it afterwards: `dup2` the file onto stderr. Done twice, since the partition
+/// the file lives on may not be mounted on the first try.
+fn keep_stderr() {
+    use std::os::unix::io::AsRawFd;
+    const FILE: &str = "/mnt/vendor/persist/skyward/logs/live/stderr.log";
+    if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(FILE) {
+        unsafe { libc::dup2(file.as_raw_fd(), 2) };
+        std::mem::forget(file);
+    }
+}
+
+fn run_main() -> Result<()> {
     // The keys side's own words go through skyward-crypto's writer, and kmsg
     // is the only place that is still readable after a start: a phone's
     // recovery stderr does not reach the kernel log.
     skyward_crypto::set_logger(|line| {
         let _ = skyward_sys::kmsg(line);
     });
+    //// A panic in a page or an effect ends the recovery with nothing on the
+    //// screen and only stderr, which this phone does not keep. Send the panic
+    //// through the same writer so the reason lands in the persist log.
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let where_ = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_else(|| "?".into());
+        let what = info.payload().downcast_ref::<&str>().copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(|s| s.as_str()))
+            .unwrap_or("panic");
+        skyward_crypto::log(format!("SKYWARD PANIC at {where_}: {what}"));
+        prev(info);
+    }));
     // init starts the recovery service by path with no arguments.
     let started_as = std::env::args_os().next().unwrap_or_default();
     let name = Path::new(&started_as).file_name().unwrap_or_default();
@@ -888,7 +939,19 @@ fn recovery() -> Result<()> {
                 programs.extend(prepare(&cfg, booted_slot()?)?);
             }
             let root = Path::new("/");
-            ui::run(&cfg, &programs, &root.join(ramdisk::FONT), &root.join(ramdisk::MONO), kept, request, Screen::Home, None)
+            // The decrypt page is where a phone with an encrypted data
+            // partition starts: it opens the partition as it shows, by itself
+            // where a screen lock is kept, and leaves for the home page once
+            // everything the recovery can open is open. A phone with none
+            // starts on the home page, as one asked to go elsewhere does.
+            let start = match skyward_crypto::data::keyed() {
+                Ok(true) => Screen::Decrypt,
+                _ => Screen::Home,
+            };
+            if start == Screen::Decrypt {
+                skyward_sys::kmsg("the data partition is encrypted, so the decrypt page starts")?;
+            }
+            ui::run(&cfg, &programs, &root.join(ramdisk::FONT), &root.join(ramdisk::MONO), kept, request, start, None)
         }
         #[cfg(not(target_os = "android"))]
         {
@@ -907,19 +970,19 @@ fn recovery() -> Result<()> {
 /// reason goes to the kernel log instead.
 #[cfg(target_os = "android")]
 fn prepare(cfg: &DeviceConfig, slot: skyward_vab::Slot) -> Result<Vec<skyward_config::Service>> {
+    let began = std::time::Instant::now();
     match skyward_vab::mount_partitions(slot) {
         Ok(mounts) => {
+            timing::cost("the slot's partitions are mapped and mounted", began.elapsed().as_millis());
             for d in &mounts.damaged {
                 skyward_sys::kmsg(&format!("super: {d}"))?;
             }
             for m in &mounts.partitions {
                 skyward_sys::kmsg(&format!("mounted {} on {} ({})", m.partition, m.mount_point.display(), m.filesystem))?;
             }
-            // The unencrypted partition carries the log once it is mounted, so
-            // the lines written before it are kept where they can be read with
-            // the data partition still closed.
-            skyward_sys::keep_log_on_persist();
+            let asked = std::time::Instant::now();
             let found = secure::libraries().and_then(|libraries| keys::found(slot, libraries.as_deref()));
+            timing::cost("what the phone's partitions say of its keys is made out", asked.elapsed().as_millis());
             let steps = found.as_ref().ok().and_then(|found| found.steps.as_deref().ok());
             let programs = steps.map(keys::programs).unwrap_or_default();
             // Without them the screen still shows and the keys still work,
@@ -927,6 +990,14 @@ fn prepare(cfg: &DeviceConfig, slot: skyward_vab::Slot) -> Result<Vec<skyward_co
             if let Err(e) = bring_up(cfg, slot, found) {
                 skyward_sys::kmsg(&format!("devices not brought up: {e:#}"))?;
             }
+            timing::cost("everything is brought up", began.elapsed().as_millis());
+            // The unencrypted partition carries the log, and only after
+            // bring_up has mounted it: the device configuration names it under
+            // [partitions] mounted, and bring_up is what carries that out. This
+            // is asked once here, after that, because asking before it is
+            // mounted leaves the log unwritten for the whole run.
+            skyward_sys::keep_log_on_persist();
+            keep_stderr();
             Ok(programs)
         }
         Err(e) => {

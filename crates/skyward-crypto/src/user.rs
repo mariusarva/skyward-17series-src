@@ -44,6 +44,7 @@ const LATEST: u8 = 3;
 const BY_CREDENTIAL: u8 = 0;
 
 /// What a user's secret is kept behind.
+#[derive(Clone)]
 pub struct Protector {
     /// What the phone calls it, which is also what the key held for it is
     /// named.

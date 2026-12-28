@@ -11,7 +11,7 @@ use crate::gatekeeper::Gatekeeper;
 use crate::keymint::KeyMint;
 use crate::keystore::{StoredKey, Unwrap};
 use crate::token::Token;
-use crate::user::Bound;
+use crate::user::{Bound, Protector};
 use crate::weaver::Weaver;
 use anyhow::{Context, Result};
 use skyward_binder::driver::Binder;
@@ -30,6 +30,46 @@ pub const MAPPED: &str = "userdata";
 /// phone shows them to apps.
 pub const SHARED_STORAGE: &str = "/data/media";
 pub const SDCARD: &str = "/sdcard";
+
+/// What a typed credential looks like without giving it away: how many
+/// characters, and whether they are all digits. A PIN is digits and a pattern
+/// is the numbers its dots are numbered with, so which was typed has to be
+/// visible in the log.
+fn describe_credential(typed: &[u8]) -> String {
+    match typed.iter().all(u8::is_ascii_digit) {
+        true => format!("{} digits", typed.len()),
+        false => format!("{} characters, not all digits", typed.len()),
+    }
+}
+
+/// What the caller handed down for the credential, for the log alone: a call
+/// that came from an already made-up credential carries none.
+fn typed_for_diagnostics(credential: Option<&[u8]>) -> Vec<u8> {
+    credential.map(<[u8]>::to_vec).unwrap_or_default()
+}
+
+/// What a typed credential looks like without giving it away: how long it is,
+/// whether every byte is a digit, and what the last byte is, as a number.
+fn describe_credential_bytes(typed: &[u8]) -> String {
+    let digits = typed.iter().all(u8::is_ascii_digit);
+    let last = typed.last().copied().unwrap_or(0);
+    format!("{} bytes, all digits: {digits}, last byte {last}", typed.len())
+}
+
+/// The shapes a typed credential is tried in, the one typed first: a keyboard
+/// may leave a newline on what it hands over, and a field may carry a byte that
+/// ends nothing. Each is named for the log, not for the person reading it.
+fn typed_variants(typed: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+    let mut out = vec![("as typed", typed.to_vec())];
+    if typed.last() == Some(&b'\n') {
+        out.push(("without the newline", typed[..typed.len() - 1].to_vec()));
+    }
+    if typed.contains(&0) {
+        out.push(("up to the first zero byte", typed.iter().copied().take_while(|b| *b != 0).collect()));
+    }
+    out.push(("with a newline", [typed, b"\n"].concat()));
+    out
+}
 
 /// The phone's owner, the first of its users.
 const OWNER: u32 = 0;
@@ -202,6 +242,12 @@ pub struct Opening {
     pub mounted: Option<Opened>,
     /// The users whose own files are still closed, the owner first.
     pub closed: Vec<Closed>,
+    /// What was read of each closed user's protector while the partition was
+    /// opened, so that opening that user's own files does not read it all
+    /// again: the blob, the bytes it is bound to and what the phone recorded
+    /// of the screen lock, and the stretch of the screen lock that goes with
+    /// them run to tens of milliseconds apiece.
+    pub read: Vec<(u32, Protector)>,
 }
 
 /// Open the data partition as far as it opens with nothing a user knows:
@@ -226,25 +272,29 @@ pub fn open_without_credential(keys: Option<&KeyMint>) -> Result<Opening> {
         if Path::new(SHARED_STORAGE).join(OWNER.to_string()).is_dir() {
             show_owner_storage()?;
         }
-        return Ok(Opening { mounted, closed: Vec::new() });
+        return Ok(Opening { mounted, closed: Vec::new(), read: Vec::new() });
     }
     let service = key_service(keys)?;
     open_shared(service)?;
     let mut closed = Vec::new();
+    let mut read = Vec::new();
     let mut owner = Note::default();
     for user in open_users(service)? {
         let protector = protector(user)?;
-        match protector.lock {
+        match &protector.lock {
             None => {
                 let note = open_user_files(service, user, None, None)?;
                 if user == OWNER {
                     owner = note;
                 }
             }
-            Some(lock) => closed.push(Closed { user, lock: lock.kind, made_up: made_up(user, &protector.id), why: None }),
+            Some(lock) => {
+                closed.push(Closed { user, lock: lock.kind, made_up: made_up(user, &protector.id), why: None });
+                read.push((user, protector));
+            }
         }
     }
-    Ok(Opening { mounted, closed: open_made_up(service, closed, &owner) })
+    Ok(Opening { mounted, closed: open_made_up(service, closed, &owner), read })
 }
 
 /// Open the own files of `user` with what they typed at their screen lock
@@ -253,7 +303,14 @@ pub fn open_without_credential(keys: Option<&KeyMint>) -> Result<Opening> {
 /// the secure hardware turns down fails as the
 /// [`Refused`](crate::refused::Refused) it is.
 pub fn unlock(service: &KeyMint, closed: &[Closed], user: u32, credential: &[u8]) -> Result<Vec<Closed>> {
-    let note = open_user_files(service, user, Some(credential), None)?;
+    unlock_with(service, closed, user, credential, None)
+}
+
+/// As [`unlock`], with what was read of `user`'s protector while the partition
+/// was opened: given, it is not read again, which saves the blob, the bytes
+/// beside it and the record of the screen lock being read a second time.
+pub fn unlock_with(service: &KeyMint, closed: &[Closed], user: u32, credential: &[u8], read: Option<&Protector>) -> Result<Vec<Closed>> {
+    let note = open_user_files_with(service, user, Some(credential), None, read)?;
     let rest = closed.iter().filter(|c| c.user != user).cloned().collect();
     Ok(match user == OWNER {
         true => open_made_up(service, rest, &note),
@@ -366,29 +423,18 @@ fn protector(user: u32) -> Result<crate::user::Protector> {
         }
     }
     let recorded = crate::locksettings::current_protector(Path::new(crate::locksettings::DATABASE), user)?;
-    let id = crate::blobs::choose(&dir, &ids, recorded.as_deref(), crate::weaver_first())?;
-    // A user who has set a screen lock has what the phone recorded about
-    // it beside the blob; a user who has set none has nothing there.
-    let recorded = dir.join(format!("{id}.pwd"));
-    let lock = match recorded.exists() {
-        true => Some(crate::user::Lock::of(
-            &std::fs::read(&recorded).with_context(|| format!("read {}", recorded.display()))?,
-        )?),
-        false => None,
-    };
-    // A phone with a weaver records the slot it keeps for the blob; any
-    // other keeps the bytes the blob is bound to beside it.
-    //
-    // Where the blob is bound to a weaver slot, the sibling handle is looked
-    // at first: a phone keeps one blob per way of reaching the secret, and
-    // the one bound to plain bytes beside it opens with the same credential
-    // the key service already has. That is taken when it is there, because
-    // the weaver is the part that fails — its HAL registers itself even when
-    // it cannot reach the secure element, so a weaver that answers the
-    // service directory says nothing about whether it can read a slot.
-    let mut chosen = id.clone();
-    let weaver_bound = dir.join(format!("{chosen}.weaver")).exists();
-    if weaver_bound {
+    let first = crate::blobs::choose(&dir, &ids, recorded.as_deref(), crate::weaver_first())?;
+    // A phone keeps one blob for each way of reaching a user's secret, and the
+    // one bound to a weaver slot is the one that fails: the weaver's HAL
+    // registers itself with the service directory whether or not it can reach
+    // the secure element. The blob beside it carries the same secret on the
+    // bytes a recovery can read, so that one is taken where it is there. It is
+    // chosen before anything is read from a blob, because the screen lock
+    // recorded beside a slotted blob holds nothing to check a credential
+    // against, and what is read beside the wrong one is what made a right
+    // credential look wrong.
+    let mut chosen = first.clone();
+    if dir.join(format!("{chosen}.weaver")).exists() {
         let beside = crate::blobs::sibling(&chosen, 1)
             .into_iter()
             .chain(crate::blobs::sibling(&chosen, -1))
@@ -399,11 +445,34 @@ fn protector(user: u32) -> Result<crate::user::Protector> {
             });
         if let Some(other) = beside {
             crate::log(&format!(
-                "user {user}'s blob {chosen} is bound to a weaver slot; the one beside it, {other}, is bound to bytes the recovery can reach, so that one is used"
+                "user {user}: blob {chosen} is bound to a weaver slot; the one beside it, {other}, is bound to bytes the recovery can reach, so that one is used"
             ));
             chosen = other;
         }
     }
+    // A user who has set a screen lock has what the phone recorded about it
+    // beside the blob chosen; a user who has set none has nothing there.
+    let recorded_lock = dir.join(format!("{chosen}.pwd"));
+    let lock = match recorded_lock.exists() {
+        true => Some(crate::user::Lock::of(
+            &std::fs::read(&recorded_lock).with_context(|| format!("read {}", recorded_lock.display()))?,
+        )?),
+        false => None,
+    };
+    crate::log(match (&lock, recorded_lock.exists()) {
+        (Some(lock), _) => format!(
+            "user {user}: blob {chosen}, screen lock {} (1 pattern, 3 PIN, 4 password), cost {:?}, enrolment {} bytes, salt {} bytes",
+            lock.kind, lock.cost, lock.enrolled.len(), lock.salt.len()
+        ),
+        (None, true) => format!(
+            "user {user}: blob {chosen}, {} is there but says nothing this side can read",
+            recorded_lock.display()
+        ),
+        (None, false) => format!(
+            "user {user}: blob {chosen}, no screen lock recorded in {}",
+            recorded_lock.display()
+        ),
+    });
     let slot = dir.join(format!("{chosen}.weaver"));
     let bound = match slot.exists() {
         true => Bound::Weaver(crate::user::weaver_slot(&std::fs::read(&slot).with_context(|| format!("read {}", slot.display()))?)?),
@@ -496,7 +565,20 @@ const TAG_BYTES: usize = 16;
 /// owner's own secret gave. The owner's files open, their shared storage
 /// shows at /sdcard.
 fn open_user_files(service: &KeyMint, user: u32, credential: Option<&[u8]>, owner: Option<&Token>) -> Result<Note> {
-    let protector = protector(user)?;
+    open_user_files_with(service, user, credential, owner, None)
+}
+
+/// As [`open_user_files`], with what was read of `user`'s protector where that
+/// is already at hand.
+fn open_user_files_with(service: &KeyMint, user: u32, credential: Option<&[u8]>, owner: Option<&Token>, read: Option<&Protector>) -> Result<Note> {
+    let owned;
+    let protector = match read {
+        Some(protector) => protector,
+        None => {
+            owned = protector(user)?;
+            &owned
+        }
+    };
     let stretched = match &protector.lock {
         Some(lock) => {
             let typed = match made_up_credential(service, user, &protector.id, owner)? {
@@ -505,6 +587,14 @@ fn open_user_files(service: &KeyMint, user: u32, credential: Option<&[u8]>, owne
                     .with_context(|| format!("user {user} has set a screen lock, and their files do not open without it"))?
                     .to_vec(),
             };
+            // What is typed and what the phone recorded have to agree on the
+            // kind: a PIN is stretched one way and a pattern another, and a
+            // PIN read as a pattern is refused however right it is.
+            crate::log(format!(
+                "user {user}: {} typed, for screen lock {}",
+                describe_credential(&typed),
+                lock.kind
+            ));
             lock.stretched(&typed).context("stretch the credential")?
         }
         None => crate::user::stretched_without_credential(),
@@ -525,11 +615,34 @@ fn open_user_files(service: &KeyMint, user: u32, credential: Option<&[u8]>, owne
         // it will use that key.
         (Bound::Secdiscardable(secdiscardable), Some(lock)) => {
             let (binder, hardware) = (Binder::open()?, Binder::hardware()?);
-            let note = Gatekeeper::open(&binder, &hardware)?.verify(
-                TYPED_SLOT + user,
-                &lock.enrolled,
-                &crate::user::gatekeeper_password(&stretched),
-            )?;
+            let gatekeeper = Gatekeeper::open(&binder, &hardware)?;
+            let slot = TYPED_SLOT + user;
+            crate::log(format!(
+                "user {user}: gatekeeper slot {slot}, enrolment {} bytes, salt {} bytes, cost {:?}",
+                lock.enrolled.len(),
+                lock.salt.len(),
+                lock.cost
+            ));
+            // The credential itself is never written down; only what can be
+            // told apart without giving it away is, and then the same
+            // credential with the shapes a keyboard may have left on it. A
+            // phone that opens to six digits and not to those six with a
+            // newline on them says the input, not the secret, is what differs.
+            let typed = typed_for_diagnostics(credential);
+            crate::log(format!("user {user}: what was typed is {}", describe_credential_bytes(&typed)));
+            let mut opened = None;
+            for (what, variant) in typed_variants(&typed) {
+                let stretched = lock.stretched(&variant).context("stretch the credential")?;
+                match gatekeeper.verify(slot, &lock.enrolled, &crate::user::gatekeeper_password(&stretched)) {
+                    Ok(note) => {
+                        crate::log(format!("user {user}: {what} is what this lock takes"));
+                        opened = Some((stretched, note));
+                        break;
+                    }
+                    Err(e) => crate::log(format!("user {user}: {what} was refused: {e:#}")),
+                }
+            }
+            let (stretched, note) = opened.context("no shape of the credential opened the user's files")?;
             (crate::user::protector_secret(&stretched, secdiscardable), Some(note))
         }
         (Bound::Secdiscardable(secdiscardable), None) => (crate::user::protector_secret(&stretched, secdiscardable), None),

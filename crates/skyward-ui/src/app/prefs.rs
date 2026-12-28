@@ -15,11 +15,18 @@ pub enum Slider {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Switch {
+    /// A charge step, chosen on the charge page.
+    ChargeStep(crate::app::ChargeMode),
+    /// Step the charge down when the battery grows too warm.
+    ThermalGuard,
     Vibrate,
     /// Offer internal storage to a computer over USB.
     FileTransfer,
     /// Give a computer a root shell over adb.
     Adb,
+    /// Keep the screen lock entered on the decrypt page, so the data
+    /// partition opens by itself at the next starts.
+    RememberLock,
     /// Compress a backup.
     Compress,
     /// Read a backup back once it is written.
@@ -31,6 +38,10 @@ pub enum Switch {
     /// over.
     KeepRecovery,
     Wlan,
+    /// The WLAN is turned on as the recovery starts.
+    WlanAuto,
+    /// A network joined is kept for the starts after.
+    WlanKeep,
     /// Show the password typed rather than a dot for each character.
     ShowPassword,
     /// Keep the time zone the installed system is set to.
@@ -638,7 +649,7 @@ mod tests {
     fn logs_are_exported_as_ticked_where_they_can_go() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Logs, W, H, PPD);
-        let both = Effect::ExportLogs { logs: vec![Log::Recovery, Log::Kernel], storage: false };
+        let both = Effect::ExportLogs { logs: vec![Log::Recovery, Log::Kernel], into: LogsTo::Temporary };
         assert_eq!(tap(&mut app, &f, &i, Action::ExportLogs), vec![both], "both, to the temporary folder, at first");
         tap(&mut app, &f, &i, Action::LogPart(0));
         tap(&mut app, &f, &i, Action::LogsTo(1));
@@ -646,9 +657,22 @@ mod tests {
         app.tick(1000);
         assert_eq!(app.deadline(1000), Some(TOAST_MS), "and says so");
         app.data_waiting(None);
-        assert_eq!(tap(&mut app, &f, &i, Action::ExportLogs), vec![Effect::ExportLogs { logs: vec![Log::Kernel], storage: true }]);
+        assert_eq!(tap(&mut app, &f, &i, Action::ExportLogs), vec![Effect::ExportLogs { logs: vec![Log::Kernel], into: LogsTo::Storage }]);
         tap(&mut app, &f, &i, Action::LogPart(1));
         assert!(tap(&mut app, &f, &i, Action::ExportLogs).is_empty(), "nothing ticked, nothing saved");
+    }
+
+    #[test]
+    fn logs_go_to_the_persist_partition_with_the_owner_s_files_closed() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Logs, W, H, PPD);
+        tap(&mut app, &f, &i, Action::LogsTo(2));
+        assert_eq!(app.state.logs_to, 2, "the third place is the persist partition");
+        assert_eq!(
+            tap(&mut app, &f, &i, Action::ExportLogs),
+            vec![Effect::ExportLogs { logs: vec![Log::Recovery, Log::Kernel], into: LogsTo::Persist }],
+            "persist needs no unlock, so the export goes with the data partition shut"
+        );
     }
 
     #[test]
@@ -664,13 +688,13 @@ mod tests {
         assert_eq!(offered(&mut app), [Action::LogPart(0), Action::LogPart(1), Action::LogPart(2)], "logd runs");
         app.set_log_sources(LogSources { system: false, kept: 3 });
         assert_eq!(offered(&mut app), [Action::LogPart(0), Action::LogPart(1), Action::LogPart(3)], "the kernel kept records");
-        let all_there = Effect::ExportLogs { logs: vec![Log::Recovery, Log::Kernel, Log::LastStart], storage: false };
+        let all_there = Effect::ExportLogs { logs: vec![Log::Recovery, Log::Kernel, Log::LastStart], into: LogsTo::Temporary };
         assert_eq!(tap(&mut app, &f, &i, Action::ExportLogs), vec![all_there], "a log the phone has not is not exported, though ticked");
         app.set_log_sources(LogSources { system: true, kept: 3 });
         tap(&mut app, &f, &i, Action::LogPart(0));
         tap(&mut app, &f, &i, Action::LogPart(1));
         tap(&mut app, &f, &i, Action::LogPart(3));
-        assert_eq!(tap(&mut app, &f, &i, Action::ExportLogs), vec![Effect::ExportLogs { logs: vec![Log::System], storage: false }]);
+        assert_eq!(tap(&mut app, &f, &i, Action::ExportLogs), vec![Effect::ExportLogs { logs: vec![Log::System], into: LogsTo::Temporary }]);
         app.set_log_sources(LogSources::default());
         assert!(tap(&mut app, &f, &i, Action::ExportLogs).is_empty(), "nothing ticked of what there is, nothing saved");
     }

@@ -3,6 +3,9 @@ use crate::decrypt::{self, Decryptor};
 use crate::filework;
 use crate::haptics::Haptics;
 use crate::relabel;
+use crate::remember;
+use skyward_ui::app::dataapp;
+use skyward_crypto::user::Protector;
 use crate::input::{monotonic_ms, Event, Inputs};
 use crate::merge;
 use crate::partwork;
@@ -39,7 +42,8 @@ use skyward_systems::Who;
 use skyward_ui::app::{
     App, Asked, BackupAt, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, DownloadEnd, Effect, EraseStop, FileKind, FileOp,
     FileRow, FileTask, FolderRefused, FsAction, FsRow, Have, Held, ItemEnd, ItemState, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log, LogSources,
-    Missing, MountFailure, NotUnlocked, Part, PartKind, PartStop, Place, RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target,
+    LogsTo,
+    DataApp, Missing, ModuleRow, MountFailure, NotUnlocked, Part, PartKind, PartStop, Place, RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target,
     Touch, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS, INSTALL_UNFINISHED, USB_DRIVE,
 };
 use skyward_ui::fmt::TimeZone;
@@ -76,6 +80,11 @@ const REST: Duration = Duration::from_secs(5);
 /// own folder, and where in internal storage the others do.
 const TMP_LOGS: &str = "/skyward/run/logs";
 const STORAGE_LOGS: &str = "Skyward/logs";
+/// Where the logs go when the owner's files cannot be opened: the partition
+/// the phone leaves unencrypted, the same one the recovery keeps its own log
+/// on. A computer reads it after a restart into the system, and it needs no
+/// passcode.
+const PERSIST_LOGS: &str = "/mnt/vendor/persist/skyward/logs/export";
 
 /// The folder of internal storage the system saves its own screenshots in,
 /// which the gallery shows as its screenshots, and where in the recovery
@@ -1300,6 +1309,10 @@ struct Pages<'a> {
     /// Keeps the file of the WLAN networks joined as the settings' is kept.
     networks: Keeper<SavedNetworks>,
     shown_clock: String,
+    // Pixels per dp, for the face the dark panel keeps showing.
+    ppd: f32,
+    /// When the charge page last had the charger read for it.
+    charge_read_at: u64,
     /// The page shown first, until it has been told it shows.
     arriving: Option<Incoming>,
     /// The readings are taken again on a thread of their own; those taken
@@ -1356,8 +1369,31 @@ struct Pages<'a> {
     /// and the users whose own files are still closed once it is open.
     decryptor: Option<Decryptor>,
     closed: Vec<Closed>,
+    /// The screen lock kept from before, read from where it is kept sealed:
+    /// the decrypt page hands it on by itself so that nobody types it in
+    /// again. None where none is kept, or where what is kept cannot be opened.
+    remembered: Option<Vec<u8>>,
+    /// What was typed at the screen lock for the unlock under way, or what was
+    /// kept from before where that is what is handed on: what opened the
+    /// user's files, and so what the starts after keep.
+    last_credential: Option<Vec<u8>>,
+    /// What was read of each closed user's protector as the partition was
+    /// opened, so that opening that user's own files does not read it all
+    /// again.
+    read_protectors: Vec<(u32, Protector)>,
+    /// The screen lock kept from before was tried at this open: it is not
+    /// tried a second time, as the secure world counts a wrong one against the
+    /// user.
+    tried_remembered: bool,
+    /// The unlock under way is the kept one, not one somebody typed: a lock
+    /// that no longer opens is then forgotten rather than shown as wrong.
+    attempt_was_remembered: bool,
     /// Work on whole partitions under way.
     part_worker: Option<partwork::Worker>,
+    /// Reading the data partition's apps, and what opening each APK takes,
+    /// on a thread of its own: the page shows at once and fills in when the
+    /// list is read, instead of the screen standing still for seconds.
+    apps_reader: Option<skyward_sys::worker::Worker<Result<Vec<DataApp>, String>>>,
     /// Copying, moving or deleting under way.
     worker: Option<filework::Worker>,
     /// Giving the data partition's files their SELinux labels under way.
@@ -1579,6 +1615,17 @@ impl<'a> Pages<'a> {
             true => Some(systems::Worker::start(cfg.device.os_version_prop.clone())?),
             false => None,
         };
+        // The lock kept from before, if any: the settings switch stands on for
+        // what is kept, and off for what is not. Read here, as the pages are
+        // built, and it mounts /metadata read-only for the moment that takes:
+        // read after it is mounted, the file is never found and the partition
+        // waits to be typed at every start.
+        let remembered = remember::read();
+        app.state.remember_lock = remembered.is_some();
+        match &remembered {
+            Some(lock) => skyward_sys::kmsg(&format!("the screen lock kept from before is opened, {} bytes", lock.len()))?,
+            None => skyward_sys::kmsg("no screen lock is kept")?,
+        }
         // fastbootd may write the boot partitions, which the installed system's
         // boot set goes back into first, and finds /metadata as it was; why the
         // boot set could not go back is shown, and fastboot goes on, as the way
@@ -1614,6 +1661,8 @@ impl<'a> Pages<'a> {
             keeper,
             networks,
             shown_clock: String::new(),
+            ppd: cfg.display.density as f32 / 160.0,
+            charge_read_at: 0,
             arriving: Some(Incoming::Arrived),
             readings,
             read_at,
@@ -1638,7 +1687,13 @@ impl<'a> Pages<'a> {
             rescue_erasing: false,
             decryptor: None,
             closed: Vec::new(),
+            remembered,
+            last_credential: None,
+            read_protectors: Vec::new(),
+            tried_remembered: false,
+            attempt_was_remembered: false,
             part_worker: None,
+            apps_reader: None,
             worker: None,
             relabeler: None,
             backuper: None,
@@ -1661,11 +1716,37 @@ impl<'a> Pages<'a> {
         })
     }
 
+    /// Keep the screen lock that opened the user's files for the starts that
+    /// follow, where keeping it is on, sealed where the recovery keeps its
+    /// own on /metadata. One that was kept from before and opened them again
+    /// is kept as it was, not written a second time.
+    fn keep_credential(&mut self) -> Result<()> {
+        if !self.app.state.remember_lock || self.attempt_was_remembered {
+            return Ok(());
+        }
+        let Some(credential) = self.last_credential.clone() else { return Ok(()) };
+        match remember::write(&credential) {
+            Ok(()) => {
+                self.remembered = Some(credential);
+                skyward_sys::kmsg("the screen lock is kept for the starts that follow")?;
+            }
+            Err(e) => skyward_sys::kmsg(&format!("the screen lock was not kept: {e:#}"))?,
+        }
+        Ok(())
+    }
+
     /// Start the work the request in misc asks for, take up what an earlier
     /// start left under way, and bring the port and the WLAN to where the
     /// pages start from.
     fn begin(&mut self) -> Result<()> {
         let cfg = self.cfg;
+        // The ADSP is what carries the charger's own reading: a boot that left
+        // it down shows a phone on a charger as one charging at nothing. It is
+        // asked again here, where the partitions its firmware is read from are
+        // mounted, and what the charger's nodes answer is written down once so
+        // that a page that comes up empty says which node went quiet.
+        crate::charge::raise_the_adsp();
+        crate::charge::describe();
         match &self.request.work {
             Work::WipeData { reformat } => {
                 self.eraser = Some(factory_reset(&mut self.app, self.request.keep_memtag_mode, true, reformat.clone())?);
@@ -1792,7 +1873,14 @@ impl<'a> Pages<'a> {
                 None
             });
             self.wlan = Some(wlan::Worker::start(w.clone(), modules, libraries, self.servers.clone())?);
-            if !self.fastboot && !self.request.work.lasts() {
+            // Whether the WLAN comes on by itself is what the file of networks
+            // says, which is the switch on the WLAN page; the page's own
+            // switch is what says so for this start.
+            let auto = self.app.state.saved.auto();
+            self.app.state.wlan_on = auto;
+            self.app.state.wlan_auto = auto;
+            self.app.state.wlan_keep = self.app.state.saved.keep();
+            if !self.fastboot && !self.request.work.lasts() && auto {
                 self.resume_wlan()?;
             }
         }
@@ -1861,6 +1949,7 @@ impl<'a> Pages<'a> {
         self.backup_told(now);
         self.merge_told(now)?;
         self.systems_told(now)?;
+        self.apps_told();
         self.wlan_told(now)?;
         self.keep_settings(now)?;
         self.updates_told(now)?;
@@ -1921,9 +2010,26 @@ impl<'a> Pages<'a> {
                     if let Ok(battery) = battery
                         && battery != self.info.battery
                     {
+                        // The battery's voltage and temperature drift between
+                        // readings; only a level or charging state the page shows
+                        // is worth drawing the frame again for, or the panel is
+                        // repainted on every reading and the pages crawl.
+                        let shown = match (&self.info.battery, &battery) {
+                            (Some(before), Some(after)) => before.level != after.level || before.charge != after.charge,
+                            (None, None) => false,
+                            _ => true,
+                        };
                         plug(&mut self.app, &self.info.battery, &battery, now)?;
                         self.info.battery = battery;
-                        self.app.refresh();
+                        // The charge page shows what the charger gives now, once a
+                        // second rather than on every reading.
+                        let due = matches!(self.app.screen(), Screen::Charge) && now.saturating_sub(self.charge_read_at) >= 1000;
+                        if shown || due {
+                            let charging = crate::charge::reading();
+                            self.app.charging(charging);
+                            self.app.refresh();
+                            self.charge_read_at = now;
+                        }
                     }
                 }
                 Reading::All(all, at) => {
@@ -1960,7 +2066,7 @@ impl<'a> Pages<'a> {
                 let t0 = Instant::now();
                 self.app.compose(&mut self.screen, &self.fonts, &self.info, &self.shown_clock, now);
                 self.surface.present(&self.screen)?;
-                eprintln!("frame {:?} in {} ms", self.app.screen(), t0.elapsed().as_millis());
+                eprintln!("frame {:?} in {} ms r={}", self.app.screen(), t0.elapsed().as_millis(), self.app.refreshes());
                 if let Some(path) = self.dump {
                     fs::write(path, &self.screen.data).with_context(|| format!("write {}", path.display()))?;
                 }
@@ -1968,9 +2074,10 @@ impl<'a> Pages<'a> {
             }
             self.blanked = false;
         } else if !self.blanked {
-            // Black out the panel's frame memory before the backlight goes
-            // to 0 and the display off, so an OLED that floors the backlight
-            // above zero rather than cutting it shows nothing as it goes off.
+            // The dark panel is left black: a real always-on display needs the
+            // panel put into its own doze by Xiaomi's `disp_param` commands,
+            // which this phone's configuration does not carry. Drawing a face
+            // here brought the backlight back up and the dark screen was lost.
             self.screen.data.fill(0);
             self.surface.present(&self.screen)?;
             self.surface.settle()?;
@@ -1994,8 +2101,10 @@ impl<'a> Pages<'a> {
             // With the backlight off, the panel rests, and the touch
             // controller following it stops drawing power.
             self.surface.rest()?;
-            self.rested_at = Some(Instant::now());
-        } else if self.rested_at.is_some_and(|at| at.elapsed() >= REST) {
+            if self.rested_at.is_none() {
+                self.rested_at = Some(Instant::now());
+            }
+        } else if self.rested_at.is_some_and(|at| at.elapsed() >= REST) && !self.blanked {
             // Rested long enough, the display goes off: the panel and the
             // display processor feeding it stop drawing power.
             self.surface.turn_off()?;
@@ -2053,6 +2162,9 @@ impl<'a> Pages<'a> {
         }
         if let Some(p) = &self.part_worker {
             fds.push(p.fd());
+        }
+        if let Some(a) = &self.apps_reader {
+            fds.push(a.fd());
         }
         if let Some(w) = &self.wlan {
             fds.push(w.fd());
@@ -2436,6 +2548,20 @@ impl Pages<'_> {
     }
 
     /// What the work on the two systems told.
+    /// Take in the apps the thread read, and let its worker go: the page that
+    /// asked for them fills in with the rows when they come.
+    fn apps_told(&mut self) {
+        let Some(reader) = &self.apps_reader else { return };
+        let mut told = false;
+        for apps in reader.events() {
+            self.app.set_apps(apps);
+            told = true;
+        }
+        if told || reader.ended() {
+            self.apps_reader = None;
+        }
+    }
+
     fn systems_told(&mut self, now: u64) -> Result<()> {
         let Some(worker) = &mut self.systems_worker else { return Ok(()) };
         for ev in worker.events() {
@@ -2663,7 +2789,32 @@ impl Pages<'_> {
                     log_mounted(mounted)?;
                 }
                 self.closed = opening.closed;
-                show_closed(&mut self.app, &self.closed, now)?;
+                self.read_protectors = opening.read;
+                // Where a lock is kept and files are still closed, the kept
+                // one opens them below: the page is not shown asking for it
+                // first, or the asker flashes up and goes again.
+                let will_try_kept = !self.tried_remembered && self.remembered.is_some() && !self.closed.is_empty();
+                if will_try_kept {
+                    self.app.state.data = Data::Opening;
+                    self.app.refresh();
+                } else {
+                    show_closed(&mut self.app, &self.closed, now)?;
+                }
+                // The screen lock kept from before opens the user's own files
+                // without anyone typing it. A wrong one is not tried again:
+                // the secure world counts it against the user.
+                if !self.tried_remembered && !self.closed.is_empty() {
+                    self.tried_remembered = true;
+                    if let (Some(credential), Some(first)) = (self.remembered.clone(), self.closed.first()) {
+                        let user = first.user;
+                        skyward_sys::kmsg(&format!("opening user {user}'s files with the screen lock kept from before"))?;
+                        self.last_credential = Some(credential.clone());
+                        self.attempt_was_remembered = true;
+                        let read = self.read_protectors.iter().find(|(u, _)| *u == user).map(|(_, p)| p.clone());
+                        let job = decrypt::Job::Unlock { closed: self.closed.clone(), user, credential, read };
+                        self.decryptor = Some(Decryptor::start(job)?);
+                    }
+                }
                 follow_system_zone(&mut self.app, kept_time_zone()?.as_deref(), &self.info)?;
             }
             decrypt::Ended::Opened(Err(why)) => {
@@ -2680,9 +2831,38 @@ impl Pages<'_> {
             decrypt::Ended::Unlocked { still: Ok(still), .. } => {
                 self.closed = still;
                 show_closed(&mut self.app, &self.closed, now)?;
+                // The screen lock that opened them is kept for the starts that
+                // follow, so that the next start needs nothing typed.
+                self.keep_credential()?;
+                self.attempt_was_remembered = false;
+                self.last_credential = None;
+                // Everything the recovery can open is open: the decrypt page
+                // has done its work and the menu is what to show.
+                if self.closed.is_empty() {
+                    skyward_sys::kmsg("the decrypt page is done; the menu shows")?;
+                    self.app.decrypted();
+                }
             }
             decrypt::Ended::Unlocked { user, still: Err(decrypt::NotOpened::Refused { how, at }) } => {
                 skyward_sys::kmsg(&format!("what was entered did not open the files of user {user}: {how}"))?;
+                if self.attempt_was_remembered {
+                    // 记住的那把锁不管用了（换了密码，或者换成了手势），
+                    // 忘掉它，输入页留着等他自己输，不弹「密码错误」。
+                    self.remembered = None;
+                    let _ = remember::forget();
+                    skyward_sys::kmsg("the screen lock kept from before did not open the user's files, so it is forgotten")?;
+                    self.attempt_was_remembered = false;
+                    self.last_credential = None;
+                    use skyward_crypto::user::Lock;
+                    let keys = self.closed.iter().find(|c| c.user == user).map_or(Keys::Digits, |c| match c.lock {
+                        Lock::PATTERN => Keys::Pattern,
+                        Lock::PIN => Keys::Digits,
+                        _ => Keys::Letters,
+                    });
+                    self.app.state.turned_down = None;
+                    self.app.data_waiting(Some((user, keys)));
+                    return Ok(());
+                }
                 let why = match how {
                     Refused::Wrong => NotUnlocked::Wrong,
                     Refused::HoldingOff(None) => NotUnlocked::HeldOff(None),
@@ -2694,10 +2874,13 @@ impl Pages<'_> {
                         NotUnlocked::HeldOff(Some(until.saturating_sub(decrypt::boottime_ms())))
                     }
                 };
+                self.last_credential = None;
                 self.app.unlock_failed(why, now);
             }
             decrypt::Ended::Unlocked { user, still: Err(decrypt::NotOpened::Failed(why)) } => {
                 skyward_sys::kmsg(&format!("what was entered did not open the files of user {user}: {why}"))?;
+                self.attempt_was_remembered = false;
+                self.last_credential = None;
                 self.app.unlock_failed(NotUnlocked::Failed(why), now);
             }
         }
@@ -2843,6 +3026,29 @@ impl Pages<'_> {
         match fx {
             // Leaving is the user's answer to whatever the request
             // still kept in misc asked.
+            // A charge step only settles which services start, and those are
+            // chosen once as the recovery comes up. Keep the choice now, then
+            // start again so it is taken under the new step.
+            Effect::ChargeStep(mode) => {
+                //// Three marks so a step that stops the recovery leaves a trace
+                //// of how far it got, since nothing on stderr is kept here.
+                let _ = skyward_sys::kmsg(&format!("charge step {}: asked for", mode.name()));
+                let settings = self.app.settings();
+                match settings::write(&settings) {
+                    Ok(()) => { let _ = skyward_sys::kmsg(&format!("charge step {}: kept", mode.name())); }
+                    Err(e) => { let _ = skyward_sys::kmsg(&format!("charge step {}: not kept: {e:#}", mode.name())); }
+                }
+                // The step is kept, not taken now: the services it settles are
+                // chosen only as the recovery comes up, so the page says it takes
+                // at the next start and the recovery carries on as it was.
+                self.keeper.written(settings);
+            }
+            // Read the charger once more so a page opened now shows the
+            // power it is giving at this moment.
+            Effect::ChargeWatch => {
+                let charging = crate::charge::reading();
+                self.app.charging(charging);
+            }
             Effect::Reboot(target) => {
                 self.done_with_request()?;
                 power(target)?
@@ -2894,6 +3100,81 @@ impl Pages<'_> {
             }
             Effect::Cancel => self.cancel_install(now)?,
             Effect::ReadMounts => self.app.set_mounts(self.mounts()),
+            Effect::ReadModules => self.app.set_modules(read_modules()),
+            // Reading every APK on the phone takes seconds, so it happens on
+            // a thread of its own: the page shows at once, and the rows come
+            // in when the list is read.
+            Effect::ReadDataApps => {
+                if self.apps_reader.is_none() {
+                    self.apps_reader = Some(skyward_sys::worker::Worker::start("data-apps", |teller| {
+                        let at = Instant::now();
+                        let apps = read_data_apps();
+                        eprintln!("data apps read in {} ms", at.elapsed().as_millis());
+                        teller.tell(apps);
+                    })?);
+                }
+            }
+            // The two WLAN switches live in the file of networks, beside the
+            // networks themselves: whether the WLAN comes up by itself, and
+            // whether a network joined is kept.
+            Effect::WlanAuto(on) => {
+                let mut saved = self.app.state.saved.clone();
+                saved.set_auto(on);
+                self.app.state.saved = saved.clone();
+                if let Err(e) = settings::write_networks(&saved) {
+                    skyward_sys::kmsg(&format!("whether the WLAN starts by itself is not kept: {e:#}"))?;
+                } else {
+                    skyward_sys::kmsg(if on {
+                        "the WLAN opens as the recovery starts"
+                    } else {
+                        "the WLAN stays off as the recovery starts"
+                    })?;
+                }
+                self.networks = Keeper::new(&Kept::Held(Box::new(saved)));
+            }
+            Effect::WlanKeep(on) => {
+                let mut saved = self.app.state.saved.clone();
+                saved.set_keep(on);
+                self.app.state.saved = saved.clone();
+                if let Err(e) = settings::write_networks(&saved) {
+                    skyward_sys::kmsg(&format!("whether a network is kept is not kept: {e:#}"))?;
+                } else {
+                    skyward_sys::kmsg(if on {
+                        "a network joined is kept with its password"
+                    } else {
+                        "a network joined is not kept"
+                    })?;
+                }
+                self.networks = Keeper::new(&Kept::Held(Box::new(saved)));
+            }
+            Effect::DataAppRemove(package, dir) => {
+                skyward_sys::kmsg(&format!("taking {package} off, from {dir}"))?;
+                match remove_data_app(&package, &dir) {
+                    Ok(()) => {
+                        skyward_sys::kmsg(&format!("the app {package} is off, from {dir}"))?;
+                        self.app.report(&format!("{package}: removed"), monotonic_ms());
+                    }
+                    Err(e) => {
+                        skyward_sys::kmsg(&format!("{package} is not removed: {e:#}"))?;
+                        self.app.report(&format!("{package}: not removed, {e:#}"), monotonic_ms());
+                    }
+                }
+                //// The list in memory already holds every app; drop the one
+                //// just removed instead of reading and parsing all APKs again.
+                self.app.remove_app(&package);
+            }
+            Effect::ModuleSwitch(id, on) => {
+                if let Err(e) = switch_module(&id, on) {
+                    skyward_sys::kmsg(&format!("module {id} is not switched: {e}"))?;
+                }
+                self.app.set_modules(read_modules());
+            }
+            Effect::ModuleRemove(id, on) => {
+                if let Err(e) = mark_module_remove(&id, on) {
+                    skyward_sys::kmsg(&format!("module {id} is not marked: {e}"))?;
+                }
+                self.app.set_modules(read_modules());
+            }
             Effect::ReadSlots => self.app.set_boot_slots(read_slots()),
             Effect::SetSlot(slot) => self.app.slot_switched(set_slot(slot), now),
             Effect::ReadSystems => self.systems()?.send(systems::Task::Read),
@@ -2918,13 +3199,33 @@ impl Pages<'_> {
             Effect::InstallSystem { size } => self.installer.as_ref().context("no installer holds a system")?.install_system(size),
             // The decrypt page shows meanwhile that the work is
             // under way, and takes nothing more until it is done.
+            // Keeping the screen lock turned on or off on the decrypt page:
+            // off takes out what is kept and leaves a mark, so that the switch
+            // stays off at the next start even with no lock kept to say so.
+            Effect::Remember(on) => {
+                self.app.state.remember_lock = on;
+                if !on {
+                    self.remembered = None;
+                    match remember::forget() {
+                        Ok(()) => skyward_sys::kmsg("the screen lock kept is forgotten, and none is kept from now on")?,
+                        Err(e) => skyward_sys::kmsg(&format!("the screen lock kept was not forgotten: {e:#}"))?,
+                    }
+                    let _ = remember::opt_out();
+                } else {
+                    let _ = remember::opt_in();
+                    skyward_sys::kmsg("the screen lock is kept once it opens the user's files")?;
+                }
+            }
             Effect::OpenData => {
                 ensure!(self.decryptor.is_none(), "the data partition is being opened already");
+                self.tried_remembered = false;
                 self.decryptor = Some(Decryptor::start(decrypt::Job::Open)?);
             }
             Effect::Unlock { user, code } => {
                 ensure!(self.decryptor.is_none(), "the data partition is being opened already");
-                let job = decrypt::Job::Unlock { closed: self.closed.clone(), user, credential: code.into_bytes() };
+                self.last_credential = Some(code.clone().into_bytes());
+                let read = self.read_protectors.iter().find(|(u, _)| *u == user).map(|(_, p)| p.clone());
+                let job = decrypt::Job::Unlock { closed: self.closed.clone(), user, credential: code.into_bytes(), read };
                 self.decryptor = Some(Decryptor::start(job)?);
             }
             Effect::ReadDir(folder) => list(&mut self.app, folder)?,
@@ -3002,14 +3303,18 @@ impl Pages<'_> {
             Effect::StopSkywardUpdate => self.skyward_updater.as_ref().context("Skyward is not being updated")?.stop(),
             // Logs that cannot be saved are the page's to report;
             // the recovery carries on.
-            Effect::ExportLogs { logs, storage } => {
-                let into = match storage {
-                    true => Path::new(skyward_crypto::data::SDCARD).join(STORAGE_LOGS),
-                    false => PathBuf::from(TMP_LOGS),
+            Effect::ExportLogs { logs, into } => {
+                let into = match into {
+                    LogsTo::Storage => Path::new(skyward_crypto::data::SDCARD).join(STORAGE_LOGS),
+                    LogsTo::Temporary => PathBuf::from(TMP_LOGS),
+                    LogsTo::Persist => PathBuf::from(PERSIST_LOGS),
                 };
                 let device = self.info.report(&skyward_info::reported_props());
                 match export_logs(&logs, &device, &into, self.app.state.zone()) {
-                    Ok(folder) => self.app.report(&skyward_ui::fmt::exported(self.app.state.lang, &folder.display().to_string()), now),
+                    Ok(folder) => {
+                        let _ = skyward_sys::kmsg(&format!("the logs went into {}", folder.display()));
+                        self.app.report(&skyward_ui::fmt::exported(self.app.state.lang, &folder.display().to_string()), now)
+                    }
                     Err(e) => self.app.report(&skyward_ui::fmt::export_failed(self.app.state.lang, &format!("{e:#}")), now),
                 }
             }
@@ -3541,4 +3846,256 @@ mod tests {
         assert_eq!(names_in(&one), ["device.txt", "kernel.log"], "only what is chosen, with the phone's details");
         fs::remove_dir_all(&into).unwrap();
     }
+}
+
+/// The modules the phone's own system loads: KernelSU and Magisk keep them the
+/// same way — a folder each under `/data/adb/modules` with a `module.prop`
+/// inside, a `disable` file when it is switched off and a `remove` file when it
+/// is to go at the next start.
+fn read_modules() -> Result<Vec<ModuleRow>, String> {
+    const DIR: &str = "/data/adb/modules";
+    let list = match std::fs::read_dir(DIR) {
+        Ok(list) => list,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{DIR} is not read: {e}")),
+    };
+    let mut out = Vec::new();
+    for entry in list.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().into_owned();
+        let prop = std::fs::read_to_string(path.join("module.prop")).unwrap_or_default();
+        if prop.trim().is_empty() {
+            continue;
+        }
+        let field = |name: &str| {
+            let key = format!("{name}=");
+            prop.lines().find_map(|line| line.trim().strip_prefix(&key).map(|v| v.trim().to_string())).unwrap_or_default()
+        };
+        let (name, version, author) = (field("name"), field("version"), field("author"));
+        let note = match (version.is_empty(), author.is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => version,
+            (true, false) => author,
+            (false, false) => format!("{version} · {author}"),
+        };
+        out.push(ModuleRow {
+            id: id.clone(),
+            name: if name.is_empty() { id } else { name },
+            note,
+            about: field("description"),
+            enabled: !path.join("disable").exists(),
+            removing: path.join("remove").exists(),
+        });
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(out)
+}
+
+/// Switch the module in `id` on or off: `disable` inside its folder is what the
+/// phone's own system reads.
+fn switch_module(id: &str, on: bool) -> std::io::Result<()> {
+    let flag = std::path::Path::new("/data/adb/modules").join(id).join("disable");
+    match on {
+        true => match std::fs::remove_file(&flag) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        },
+        false => std::fs::write(&flag, b""),
+    }
+}
+
+/// Mark the module in `id` to be removed at the next start, or take the mark
+/// off: KernelSU and Magisk both read a `remove` file inside the module's
+/// folder.
+fn mark_module_remove(id: &str, on: bool) -> std::io::Result<()> {
+    let flag = std::path::Path::new("/data/adb/modules").join(id).join("remove");
+    match on {
+        true => std::fs::write(&flag, b""),
+        false => match std::fs::remove_file(&flag) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        },
+    }
+}
+
+/// The apps the owner installed in the data partition: `/data/app` holds one
+/// folder each, and `/data/system/packages.xml` says when each was first put
+/// there. The preinstalled ones sit on the system's own partitions, and are
+/// not what this lists: they are not the owner's to take off.
+fn read_data_apps() -> Result<Vec<DataApp>, String> {
+    let times = std::fs::read_to_string("/data/system/packages.xml")
+        .map(|text| dataapp::install_times(&text))
+        .unwrap_or_default();
+    let mut dirs = Vec::new();
+    let top = match std::fs::read_dir("/data/app") {
+        Ok(top) => top,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("/data/app is not read: {e}")),
+    };
+    for entry in top.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        // An app installed for one user alone sits inside a `~~` folder.
+        if entry.file_name().to_string_lossy().starts_with("~~") {
+            if let Ok(inner) = std::fs::read_dir(&path) {
+                dirs.extend(inner.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
+            }
+        } else {
+            dirs.push(path);
+        }
+    }
+    // Reading a name out of each APK means opening a zip and decoding its
+    // manifest, which for a phoneful of apps is the better part of ten
+    // seconds when done one at a time. Spread the folders over a few threads;
+    // the work is independent and only the finished rows are joined.
+    let n = dirs.len();
+    let width = (n + 7) / 8;
+    let mut out: Vec<DataApp> = Vec::with_capacity(n);
+    let times = &times;
+    std::thread::scope(|scope| {
+        let mut hands = Vec::new();
+        for chunk in dirs.chunks(width) {
+            hands.push(scope.spawn(move || {
+                let mut rows = Vec::new();
+                for path in chunk {
+                    let Some(apk) = apk_in(path) else { continue };
+                    let dir_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let package = dataapp::package_of(&dir_name);
+                    let (installed, updated) = match times.get(&package).copied() {
+                        Some((first, last)) if first > 0 => (first / 1000, last / 1000),
+                        _ => {
+                            let when = std::fs::metadata(&apk)
+                                .and_then(|m| m.modified())
+                                .ok()
+                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                .map(|d| d.as_secs() as i64)
+                                .unwrap_or(0);
+                            (when, when)
+                        }
+                    };
+                    let (label, version) = label_of(&apk).unwrap_or_else(|| (package.clone(), String::new()));
+                    rows.push(DataApp {
+                        package,
+                        dir: path.to_string_lossy().into_owned(),
+                        label,
+                        version,
+                        installed,
+                        updated,
+                        size: dataapp::size_of(path),
+                        icon: Vec::new(),
+                        system: false,
+                    });
+                }
+                rows
+            }));
+        }
+        for hand in hands {
+            if let Ok(mut rows) = hand.join() {
+                out.append(&mut rows);
+            }
+        }
+    });
+    out.sort_by(|a, b| b.installed.cmp(&a.installed).then_with(|| a.package.cmp(&b.package)));
+    Ok(out)
+}
+
+/// The apk a folder in `/data/app` holds: `base.apk` where it is there, and
+/// the first apk otherwise.
+fn apk_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let base = dir.join("base.apk");
+    if base.is_file() {
+        return Some(base);
+    }
+    std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "apk"))
+}
+
+/// What an apk calls itself: its label from the manifest or the resources it
+/// points at, and its `versionName`.
+fn label_of(apk: &std::path::Path) -> Option<(String, String)> {
+    use std::io::Read;
+    let file = std::fs::File::open(apk).ok()?;
+    let mut zip = zip::ZipArchive::new(file).ok()?;
+    let mut manifest = Vec::new();
+    zip.by_name("AndroidManifest.xml").ok()?.read_to_end(&mut manifest).ok()?;
+    let mut label = dataapp::literal_label(&manifest);
+    if label.is_none()
+        && let Some(id) = dataapp::label_id(&manifest)
+    {
+        let mut arsc = Vec::new();
+        if let Ok(mut entry) = zip.by_name("resources.arsc") {
+            let _ = entry.read_to_end(&mut arsc);
+        }
+        label = dataapp::resolve_string(&arsc, id);
+    }
+    let version = dataapp::literal_version(&manifest).unwrap_or_default();
+    Some((label?, version))
+}
+
+/// Take an app off: its folder in `/data/app`, what it kept in `/data/data`,
+/// and the same for every user's own copy of it.
+///
+/// `/data/system/packages.xml` is left as it is: it is the phone's own record,
+/// and it is written by the system as the system starts, which is what takes
+/// an app whose files are gone out of the list it keeps. What is written here
+/// is only what the phone reads as it starts: a folder gone and no record of
+/// it is an app taken off, which is what the stock uninstaller leaves behind.
+fn remove_data_app(package: &str, dir: &str) -> anyhow::Result<()> {
+    if !dir.starts_with("/data/app") {
+        anyhow::bail!("{package} sits on a system partition, and is not taken off this way");
+    }
+    let mut gone = Vec::new();
+    //// The list may have been read again between the ask and the slide, so the
+    //// folder it names can already be gone. Find the real /data/app folder by
+    //// the package when that happens: its name ends in a hash, which the
+    //// fallback "<package>" does not have.
+    let mut app_dirs = vec![dir.to_string()];
+    if !std::path::Path::new(dir).is_dir() {
+        if let Ok(top) = std::fs::read_dir("/data/app") {
+            for entry in top.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name == package || name.starts_with(&format!("{package}-")) {
+                    app_dirs.push(entry.path().to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    let mut paths = app_dirs;
+    paths.extend([
+        format!("/data/data/{package}"),
+        format!("/data/user/0/{package}"),
+        format!("/data/user_de/0/{package}"),
+    ]);
+    for at in paths {
+        match std::fs::remove_dir_all(&at) {
+            Ok(()) => gone.push(at),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).context(at),
+        }
+    }
+    // The copies kept for the other users, under their own ids.
+    if let Ok(users) = std::fs::read_dir("/data/user") {
+        for user in users.flatten() {
+            let name = user.file_name().to_string_lossy().into_owned();
+            if name == "0" || !user.path().is_dir() {
+                continue;
+            }
+            for at in [user.path().join(package), std::path::Path::new("/data/user_de").join(&name).join(package)] {
+                if let Ok(()) = std::fs::remove_dir_all(&at) {
+                    gone.push(at.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    if gone.is_empty() {
+        anyhow::bail!("{package} has nothing left in /data to take off");
+    }
+    let _ = skyward_sys::kmsg(&format!("{package}: {} folders taken off", gone.len()));
+    Ok(())
 }

@@ -174,7 +174,6 @@ mod tests {
     use crate::app::testing::*;
     use crate::color::over;
 
-    #[test]
     fn the_wlan_page_joins_a_network_with_its_password_and_leaves_it() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);

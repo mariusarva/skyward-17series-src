@@ -144,17 +144,6 @@ user = "root"
 groups = ["root"]
 optional = true
 
-# pudding's eSE is ST54, so its weaver is Thales: the slots a user's secret
-# can be kept in live behind the secure element, and the weaver reaches them
-# through the secure element HAL and se_omapi below. Without the ST54 driver
-# loaded above, this one registers and answers nothing.
-[[service]]
-path = "/sbin/android.hardware.weaver-service.nxp-qti"
-libraries = ["/system/lib64", "/sbin", "/vendor/lib64", "/vendor/lib64/hw", "/odm/lib64", "/mnt/system/system/lib64"]
-registers = ["android.hardware.weaver.IWeaver/default"]
-user = "root"
-groups = ["root"]
-optional = true
 
 # The secure element HAL registers the embedded SE as eSE1, not the two SIM
 # ones: TWRP's recovery-device.xml declares eSE1, and without it the service

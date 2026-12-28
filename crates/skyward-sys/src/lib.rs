@@ -13,6 +13,7 @@ pub mod cpu;
 pub mod sleep;
 #[cfg(target_os = "android")]
 pub mod uevent;
+pub mod remoteproc;
 pub mod ueventd;
 pub mod usb;
 pub mod worker;
@@ -194,6 +195,11 @@ pub const LOG: &str = "/skyward/run/recovery.log";
 /// names; where it is not mounted this is not written.
 pub const LOG_ON_PERSIST: &str = "/mnt/vendor/persist/skyward/logs/live/recovery.log";
 
+/// Where a program init starts writes what it says on stderr, on the same
+/// unencrypted partition as the log: a service that ends at once leaves its
+/// reason here and nowhere else.
+pub const SERVICE_ERRORS: &str = "/mnt/vendor/persist/skyward/logs/live/services";
+
 /// The file [`kmsg`] writes its lines to as well, once [`keep_log`] opened
 /// it.
 static KEPT: OnceLock<Mutex<File>> = OnceLock::new();
@@ -224,6 +230,10 @@ fn open_on_persist() -> Option<File> {
         return None;
     }
     std::fs::create_dir_all(dir).ok()?;
+    // The folder a program's own stderr is kept in sits beside the log, and is
+    // made here so that a program started before this is asked writes its
+    // reason where it will be looked for.
+    std::fs::create_dir_all(SERVICE_ERRORS).ok();
     OpenOptions::new().create(true).append(true).open(path).ok()
 }
 
@@ -291,18 +301,34 @@ pub fn kmsg(text: &str) -> Result<()> {
         }
         None => Ok(()),
     };
-    // Held until the partition is mounted, so nothing said before that is
-    // lost: a start that fails before then is what most needs it.
+    // The file on the unencrypted partition is opened on the first line that
+    // finds that partition mounted, not on a call made from one place in the
+    // start: the partition is mounted by bring_up, and anything that runs
+    // before that — or instead of it, when it fails — is exactly what the log
+    // is needed for. Lines said before it opens are held and written when it
+    // does.
     let wrote = match PERSISTED.lock() {
-        Ok(mut kept) => match kept.as_mut() {
-            Some(file) => {
-                if let Ok(at) = since_boot() {
-                    let _ = writeln!(file, "[{:>12.6}] {text}", at.as_secs_f64());
+        Ok(mut kept) => {
+            if kept.is_none() {
+                if let Some(mut file) = open_on_persist() {
+                    if let Ok(early) = EARLY.lock() {
+                        for line in early.iter() {
+                            let _ = writeln!(file, "{line}");
+                        }
+                    }
+                    *kept = Some(file);
                 }
-                true
             }
-            None => false,
-        },
+            match kept.as_mut() {
+                Some(file) => {
+                    if let Ok(at) = since_boot() {
+                        let _ = writeln!(file, "[{:>12.6}] {text}", at.as_secs_f64());
+                    }
+                    true
+                }
+                None => false,
+            }
+        }
         Err(_) => true,
     };
     if !wrote {
