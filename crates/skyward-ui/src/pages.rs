@@ -464,16 +464,15 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
         opens.push(Some(Action::Open(Screen::Logs)));
     }
     // ---- Card-style home: neutral graphite cards on the theme's own ground.
-    // No decorative glow: hierarchy comes from the card sizes, the strong
-    // accent slab for Install, and the quiet hairline grid below it.
+    // No decorative glow: hierarchy comes from the card sizes, the tall
+    // Install card on the same card ground as the rest, and the quiet
+    // hairline grid below it.
     let m = &t.m;
     let x = m.margin;
     let w = m.w as f32 - x * 2.0;
     let r_card = m.dp(16.0);
     let hair = m.dp(0.67);
     let accent = t.pal.accent;
-    let bright = 0.2126 * accent.r as f32 + 0.7152 * accent.g as f32 + 0.0722 * accent.b as f32;
-    let on_accent = if bright > 150.0 { Rgba::rgb(7, 14, 11) } else { Rgba::rgb(255, 255, 255) };
     let edge = mix(t.pal.card, t.pal.text, if t.dark { 0.10 } else { 0.08 });
     let hairline = mix(t.pal.card, t.pal.text, if t.dark { 0.12 } else { 0.10 });
     let tile = mix(t.pal.card, t.pal.text, if t.dark { 0.025 } else { 0.02 });
@@ -613,10 +612,10 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
     // ===== install hero: big title, format chips, and a dark arrow button =====
     let install_y = y + m.dp(8.0);
     let install_h = m.dp(110.0);
-    c.fill_round_rect(x, install_y, w, install_h, r_card, accent);
-    c.stroke_round_rect(x + 1.0, install_y + 1.0, w - 2.0, install_h - 2.0, r_card - 1.0, hair, mix(accent, Rgba::rgb(255, 255, 255), 0.30));
-    c.text_vc(&f.strong, l.pick(texts::page::INSTALL), inner_x, install_y + m.dp(33.67), m.dp(28.0), on_accent, None);
-    c.text_vc(&f.body, l.pick(texts::home::TILE_INSTALL), inner_x, install_y + m.dp(61.0), m.dp(10.33), mix(on_accent, accent, 0.20), None);
+    c.fill_round_rect(x, install_y, w, install_h, r_card, t.pal.card);
+    c.stroke_round_rect(x, install_y, w, install_h, r_card, hair, edge);
+    c.text_vc(&f.strong, l.pick(texts::page::INSTALL), inner_x, install_y + m.dp(33.67), m.dp(28.0), t.pal.text, None);
+    c.text_vc(&f.body, l.pick(texts::home::TILE_INSTALL), inner_x, install_y + m.dp(61.0), m.dp(10.33), t.pal.subtitle, None);
     let mut chip_x = inner_x;
     let chip_y = install_y + m.dp(74.67);
     let chip_h = m.dp(15.33);
@@ -624,9 +623,9 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
         let chip_px = m.dp(8.0);
         let tw = c.text_width(&f.body, label, chip_px);
         let cw = tw + m.dp(14.0);
-        c.fill_round_rect(chip_x, chip_y, cw, chip_h, chip_h / 2.0, mix(accent, Rgba::rgb(0, 0, 0), 0.14));
-        c.stroke_round_rect(chip_x, chip_y, cw, chip_h, chip_h / 2.0, hair, mix(accent, Rgba::rgb(0, 0, 0), 0.30));
-        c.text_center(&f.body, label, chip_x + cw / 2.0, chip_y + chip_h / 2.0, chip_px, on_accent);
+        c.fill_round_rect(chip_x, chip_y, cw, chip_h, chip_h / 2.0, mix(t.pal.card, t.pal.text, 0.05));
+        c.stroke_round_rect(chip_x, chip_y, cw, chip_h, chip_h / 2.0, hair, mix(t.pal.card, t.pal.text, 0.12));
+        c.text_center(&f.body, label, chip_x + cw / 2.0, chip_y + chip_h / 2.0, chip_px, t.pal.text);
         chip_x += cw + m.dp(4.0);
     }
     let bs = m.dp(64.0);

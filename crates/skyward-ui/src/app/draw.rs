@@ -849,6 +849,42 @@ mod tests {
     use skyward_info::Charge;
 
     #[test]
+    fn the_install_card_sits_on_the_card_ground_with_its_title_whole() {
+        let (f, i) = (fonts(), info());
+        let t = Theme::light(W, H, PPD);
+        let state = State::default();
+        let cx = Ctx { t: &t, f: &f, info: &i, state: &state, term: None, band: None };
+        crate::canvas::watch_texts();
+        let fr = pages::render(Screen::Home, &cx);
+        let seen = crate::canvas::take_watched();
+        let hit = fr.hits.iter().find(|h| h.action == Action::Open(Screen::Install)).expect("the home page offers the install card");
+        let card = hit.rect;
+        // Below the format chips and the arrow button, well inside the card:
+        // the ground is the plain card colour, the same as every other card.
+        let px = |x: f32, y: f32| -> Rgba {
+            let k = ((y as u32 * fr.canvas.w + x as u32) * 4) as usize;
+            Rgba::rgb(fr.canvas.data[k], fr.canvas.data[k + 1], fr.canvas.data[k + 2])
+        };
+        let inside = px(card.x + card.w * 0.5, card.y + card.h - t.m.dp(5.0));
+        assert_eq!(inside, t.pal.card, "the install card's ground is the card colour");
+        assert_ne!(inside, t.pal.accent, "not the accent slab any more");
+        // And the ground is most of what the card is: the accent slab would
+        // have covered nearly all of it.
+        let (x0, y0) = (card.x as u32 + 2, card.y as u32 + 2);
+        let (x1, y1) = ((card.x + card.w) as u32 - 2, (card.y + card.h) as u32 - 2);
+        let card_px = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).count();
+        let on_ground = (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| px(x as f32, y as f32) == t.pal.card)
+            .count();
+        assert!(on_ground * 2 > card_px, "the card's ground covers {on_ground} of {card_px} pixels");
+        // The title still reads whole.
+        let title = state.lang.pick(texts::page::INSTALL);
+        assert!(seen.drawn.iter().any(|d| d.text == title), "the install title {title:?} is drawn");
+        assert!(!seen.cut.contains(title) && !seen.smaller.contains_key(title), "the install title fits whole");
+    }
+
+    #[test]
     fn a_page_drawn_a_band_at_a_time_is_the_page_drawn_whole() {
         let (f, i) = (fonts(), info());
         let state = State::default();
