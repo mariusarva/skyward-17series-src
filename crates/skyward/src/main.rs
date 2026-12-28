@@ -697,7 +697,7 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
         .as_ref()
         .ok()
         .and_then(|found| found.steps.as_ref().ok())
-        .map(|steps| keys::programs(steps).iter().map(|program| program.service.path.clone()).collect())
+        .map(|steps| keys::programs(steps).iter().map(|program| program.path.clone()).collect())
         .unwrap_or_default();
     let serves = found.as_ref().ok().and_then(|found| found.steps.as_ref().ok()).is_some_and(|steps| keys::serves_elements(steps));
     let services: Vec<Started> = services.into_iter().filter(|program| keys::keep_config_service(&program.service.path, &key_paths, serves)).collect();

@@ -4370,9 +4370,6 @@ fn led_root() -> std::path::PathBuf {
     std::path::PathBuf::from("/sys/class/leds")
 }
 
-#[cfg(test)]
-static LED_ROOT: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
-
 /// What a LED node answers when read, trimmed; nothing where it cannot be read.
 fn led_read(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok().map(|text| text.trim().to_string())
@@ -4383,7 +4380,7 @@ fn led_read(path: &Path) -> Option<String> {
 /// place the driver tells what it took.
 fn torch_write(path: &Path, value: &str) -> Result<()> {
     let wrote = std::fs::write(path, value);
-    let back = led_read(path);
+    let back = Self::led_read(path);
     let _ = skyward_sys::kmsg(&format!(
         "torch: {} <- {value}: write {}, read back {}",
         path.display(),
@@ -4402,21 +4399,21 @@ fn torch_write(path: &Path, value: &str) -> Result<()> {
 /// zero to its lowest step, so its read back is only logged.
 fn torch_flash(led: &Path, on: bool) -> Result<()> {
     let current = if on {
-        led_read(&led.join("max_flash_brightness"))
+        Self::led_read(&led.join("max_flash_brightness"))
             .and_then(|text| text.parse::<u32>().ok())
             .filter(|value| *value > 0)
             .unwrap_or(1_000_000)
     } else {
         0
     };
-    torch_write(&led.join("flash_brightness"), &current.to_string())?;
+    Self::torch_write(&led.join("flash_brightness"), &current.to_string())?;
     if on {
-        let timeout = led_read(&led.join("flash_timeout")).unwrap_or_else(|| "1280000".to_string());
-        torch_write(&led.join("flash_timeout"), &timeout)?;
+        let timeout = Self::led_read(&led.join("flash_timeout")).unwrap_or_else(|| "1280000".to_string());
+        Self::torch_write(&led.join("flash_timeout"), &timeout)?;
     }
     let strobe = if on { "1" } else { "0" };
-    torch_write(&led.join("flash_strobe"), strobe)?;
-    match led_read(&led.join("flash_strobe")).as_deref() {
+    Self::torch_write(&led.join("flash_strobe"), strobe)?;
+    match Self::led_read(&led.join("flash_strobe")).as_deref() {
         Some(back) if back == strobe => Ok(()),
         Some(back) => anyhow::bail!("the flash strobe of {} read back {back} after {strobe}", led.display()),
         None => anyhow::bail!("the flash strobe of {} cannot be read back", led.display()),
@@ -4429,7 +4426,7 @@ fn torch_flash(led: &Path, on: bool) -> Result<()> {
 /// will not take leaves the recovery running: the page is worth more than
 /// the light.
 fn torch(on: bool) -> Result<()> {
-    let leds = led_root();
+    let leds = Self::led_root();
     let named = leds.join("white:flash-1");
     let chosen = if named.join("brightness").exists() {
         Some(named)
@@ -4449,13 +4446,13 @@ fn torch(on: bool) -> Result<()> {
         }
     };
     let level = if on {
-        led_read(&chosen.join("max_brightness")).and_then(|text| text.parse::<u32>().ok()).unwrap_or(255)
+        Self::led_read(&chosen.join("max_brightness")).and_then(|text| text.parse::<u32>().ok()).unwrap_or(255)
     } else {
         0
     };
     let target = level.to_string();
     let brightness = chosen.join("brightness");
-    let direct = torch_write(&brightness, &target).and_then(|()| match led_read(&brightness) {
+    let direct = Self::torch_write(&brightness, &target).and_then(|()| match Self::led_read(&brightness) {
         Some(back) if back == target => Ok(()),
         Some(back) => anyhow::bail!("{} read back {back} after {target}", brightness.display()),
         None => anyhow::bail!("{} cannot be read back", brightness.display()),
@@ -4464,7 +4461,7 @@ fn torch(on: bool) -> Result<()> {
         Ok(()) => Ok(()),
         Err(e) => {
             let _ = skyward_sys::kmsg(&format!("torch {on}: the brightness node did not take ({e:#}), trying the flash path"));
-            match torch_flash(&chosen, on) {
+            match Self::torch_flash(&chosen, on) {
                 Ok(()) => Ok(()),
                 Err(e) => {
                     let _ = skyward_sys::kmsg(&format!("torch {on}: the flash path did not take either: {e:#}"));
@@ -4689,6 +4686,9 @@ fn torch(on: bool) -> Result<()> {
 }
 
 #[cfg(test)]
+static LED_ROOT: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use skyward_ui::app::LOGS;
@@ -4721,11 +4721,11 @@ mod tests {
         let base = torch_led("direct", true);
         let led = base.join("white:flash-1");
         *LED_ROOT.lock().unwrap() = Some(base.clone());
-        torch(true).unwrap();
-        assert_eq!(led_read(&led.join("brightness")).as_deref(), Some("255"));
-        assert_eq!(led_read(&led.join("flash_strobe")).as_deref(), Some("0"), "the flash path is not taken where the brightness takes");
-        torch(false).unwrap();
-        assert_eq!(led_read(&led.join("brightness")).as_deref(), Some("0"));
+        Pages::torch(true).unwrap();
+        assert_eq!(Pages::led_read(&led.join("brightness")).as_deref(), Some("255"));
+        assert_eq!(Pages::led_read(&led.join("flash_strobe")).as_deref(), Some("0"), "the flash path is not taken where the brightness takes");
+        Pages::torch(false).unwrap();
+        assert_eq!(Pages::led_read(&led.join("brightness")).as_deref(), Some("0"));
         *LED_ROOT.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -4736,12 +4736,12 @@ mod tests {
         let base = torch_led("flash", false);
         let led = base.join("white:flash-1");
         *LED_ROOT.lock().unwrap() = Some(base.clone());
-        torch(true).unwrap();
-        assert_eq!(led_read(&led.join("flash_strobe")).as_deref(), Some("1"));
-        assert_eq!(led_read(&led.join("flash_brightness")).as_deref(), Some("2000000"));
-        torch(false).unwrap();
-        assert_eq!(led_read(&led.join("flash_strobe")).as_deref(), Some("0"));
-        assert_eq!(led_read(&led.join("flash_brightness")).as_deref(), Some("0"));
+        Pages::torch(true).unwrap();
+        assert_eq!(Pages::led_read(&led.join("flash_strobe")).as_deref(), Some("1"));
+        assert_eq!(Pages::led_read(&led.join("flash_brightness")).as_deref(), Some("2000000"));
+        Pages::torch(false).unwrap();
+        assert_eq!(Pages::led_read(&led.join("flash_strobe")).as_deref(), Some("0"));
+        assert_eq!(Pages::led_read(&led.join("flash_brightness")).as_deref(), Some("0"));
         *LED_ROOT.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(&base);
     }
