@@ -4361,33 +4361,118 @@ impl Pages<'_> {
         Ok(())
     }
 
+/// Where the LEDs are found: `/sys/class/leds`, or where a test puts them.
+fn led_root() -> std::path::PathBuf {
+    #[cfg(test)]
+    if let Some(root) = LED_ROOT.lock().ok().and_then(|kept| kept.clone()) {
+        return root;
+    }
+    std::path::PathBuf::from("/sys/class/leds")
+}
+
+#[cfg(test)]
+static LED_ROOT: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+/// What a LED node answers when read, trimmed; nothing where it cannot be read.
+fn led_read(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path).ok().map(|text| text.trim().to_string())
+}
+
+/// Write `value` to `path` and read the node back, one line to the kernel log
+/// saying what was written and what the node answers: the node is the only
+/// place the driver tells what it took.
+fn torch_write(path: &Path, value: &str) -> Result<()> {
+    let wrote = std::fs::write(path, value);
+    let back = led_read(path);
+    let _ = skyward_sys::kmsg(&format!(
+        "torch: {} <- {value}: write {}, read back {}",
+        path.display(),
+        match &wrote {
+            Ok(()) => "ok".to_string(),
+            Err(e) => format!("{e}"),
+        },
+        back.as_deref().unwrap_or("<unreadable>"),
+    ));
+    wrote.with_context(|| format!("write {value} to {}", path.display()))
+}
+
+/// The flash path of a LED whose brightness node did not take: the flash
+/// current, its timeout while on, and the strobe that fires it, each read
+/// back and logged. The strobe is what is checked; the current node clamps
+/// zero to its lowest step, so its read back is only logged.
+fn torch_flash(led: &Path, on: bool) -> Result<()> {
+    let current = if on {
+        led_read(&led.join("max_flash_brightness"))
+            .and_then(|text| text.parse::<u32>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(1_000_000)
+    } else {
+        0
+    };
+    torch_write(&led.join("flash_brightness"), &current.to_string())?;
+    if on {
+        let timeout = led_read(&led.join("flash_timeout")).unwrap_or_else(|| "1280000".to_string());
+        torch_write(&led.join("flash_timeout"), &timeout)?;
+    }
+    let strobe = if on { "1" } else { "0" };
+    torch_write(&led.join("flash_strobe"), strobe)?;
+    match led_read(&led.join("flash_strobe")).as_deref() {
+        Some(back) if back == strobe => Ok(()),
+        Some(back) => anyhow::bail!("the flash strobe of {} read back {back} after {strobe}", led.display()),
+        None => anyhow::bail!("the flash strobe of {} cannot be read back", led.display()),
+    }
+}
+
 /// Turn the torch on or off: the white flash LED's brightness, at its full
-/// current while on.
+/// current while on, and where the brightness node does not take it, the
+/// flash path instead. Every write is read back and logged, and a torch that
+/// will not take leaves the recovery running: the page is worth more than
+/// the light.
 fn torch(on: bool) -> Result<()> {
-    let leds = std::path::Path::new("/sys/class/leds");
+    let leds = led_root();
     let named = leds.join("white:flash-1");
     let chosen = if named.join("brightness").exists() {
         Some(named)
     } else {
-        std::fs::read_dir(leds).ok().and_then(|entries| {
+        std::fs::read_dir(&leds).ok().and_then(|entries| {
             entries.flatten().map(|entry| entry.path()).find(|path| {
                 let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
                 (name.contains("flash") || name.contains("torch")) && path.join("brightness").exists()
             })
         })
-    }
-    .context("this phone's torch LED is not there")?;
+    };
+    let chosen = match chosen {
+        Some(chosen) => chosen,
+        None => {
+            let _ = skyward_sys::kmsg(&format!("torch {on}: no flash LED under {}", leds.display()));
+            return Ok(());
+        }
+    };
     let level = if on {
-        std::fs::read_to_string(chosen.join("max_brightness"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .unwrap_or(255)
+        led_read(&chosen.join("max_brightness")).and_then(|text| text.parse::<u32>().ok()).unwrap_or(255)
     } else {
         0
     };
-    std::fs::write(chosen.join("brightness"), level.to_string())
-        .with_context(|| format!("set the torch LED {}", chosen.display()))?;
-    Ok(())
+    let target = level.to_string();
+    let brightness = chosen.join("brightness");
+    let direct = torch_write(&brightness, &target).and_then(|()| match led_read(&brightness) {
+        Some(back) if back == target => Ok(()),
+        Some(back) => anyhow::bail!("{} read back {back} after {target}", brightness.display()),
+        None => anyhow::bail!("{} cannot be read back", brightness.display()),
+    });
+    match direct {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = skyward_sys::kmsg(&format!("torch {on}: the brightness node did not take ({e:#}), trying the flash path"));
+            match torch_flash(&chosen, on) {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    let _ = skyward_sys::kmsg(&format!("torch {on}: the flash path did not take either: {e:#}"));
+                    Ok(())
+                }
+            }
+        }
+    }
 }
 
     /// Give the data partition's files the labels the installed system's
@@ -4607,6 +4692,60 @@ fn torch(on: bool) -> Result<()> {
 mod tests {
     use super::*;
     use skyward_ui::app::LOGS;
+
+    static LED_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// A LED under a folder of its own, with the nodes the phone's flash has.
+    fn torch_led(name: &str, brightness: bool) -> std::path::PathBuf {
+        let base = std::env::temp_dir().join(format!("skyward-torch-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let led = base.join("white:flash-1");
+        std::fs::create_dir_all(&led).unwrap();
+        if brightness {
+            std::fs::write(led.join("brightness"), "0").unwrap();
+        } else {
+            // A directory where the brightness node goes: writing it fails.
+            std::fs::create_dir_all(led.join("brightness")).unwrap();
+        }
+        std::fs::write(led.join("max_brightness"), "255").unwrap();
+        std::fs::write(led.join("flash_brightness"), "0").unwrap();
+        std::fs::write(led.join("max_flash_brightness"), "2000000").unwrap();
+        std::fs::write(led.join("flash_timeout"), "1280000").unwrap();
+        std::fs::write(led.join("flash_strobe"), "0").unwrap();
+        base
+    }
+
+    #[test]
+    fn the_torch_writes_the_brightness_and_reads_it_back() {
+        let _guard = LED_TEST.lock().unwrap();
+        let base = torch_led("direct", true);
+        let led = base.join("white:flash-1");
+        *LED_ROOT.lock().unwrap() = Some(base.clone());
+        torch(true).unwrap();
+        assert_eq!(led_read(&led.join("brightness")).as_deref(), Some("255"));
+        assert_eq!(led_read(&led.join("flash_strobe")).as_deref(), Some("0"), "the flash path is not taken where the brightness takes");
+        torch(false).unwrap();
+        assert_eq!(led_read(&led.join("brightness")).as_deref(), Some("0"));
+        *LED_ROOT.lock().unwrap() = None;
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_torch_falls_back_to_the_flash_strobe_where_the_brightness_does_not_take() {
+        let _guard = LED_TEST.lock().unwrap();
+        let base = torch_led("flash", false);
+        let led = base.join("white:flash-1");
+        *LED_ROOT.lock().unwrap() = Some(base.clone());
+        torch(true).unwrap();
+        assert_eq!(led_read(&led.join("flash_strobe")).as_deref(), Some("1"));
+        assert_eq!(led_read(&led.join("flash_brightness")).as_deref(), Some("2000000"));
+        torch(false).unwrap();
+        assert_eq!(led_read(&led.join("flash_strobe")).as_deref(), Some("0"));
+        assert_eq!(led_read(&led.join("flash_brightness")).as_deref(), Some("0"));
+        *LED_ROOT.lock().unwrap() = None;
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
 
     /// The names of what `folder` holds, in their order.
     fn names_in(folder: &Path) -> Vec<String> {

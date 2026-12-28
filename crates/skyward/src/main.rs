@@ -686,6 +686,21 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
         skyward_sys::kmsg(&format!("logd not started: {e:#}"))?;
     }
     let services: Vec<Started> = cfg.services.iter().filter(|s| s.runs_on(&props)).cloned().map(Started::from).collect();
+    // The keys' steps start the phone's own qseecomd, the secure element's
+    // service and the boot control by the same paths the configuration names
+    // them by, and wait for each to be ready. Starting a second copy cannot
+    // give it the same devices or service name, and the copy turned away by
+    // the service directory ends at once and is started again. Where the
+    // recovery serves Android's secure element service itself, the phone's
+    // se_omapi is not started beside it.
+    let key_paths: Vec<String> = found
+        .as_ref()
+        .ok()
+        .and_then(|found| found.steps.as_ref().ok())
+        .map(|steps| keys::programs(steps).iter().map(|program| program.service.path.clone()).collect())
+        .unwrap_or_default();
+    let serves = found.as_ref().ok().and_then(|found| found.steps.as_ref().ok()).is_some_and(|steps| keys::serves_elements(steps));
+    let services: Vec<Started> = services.into_iter().filter(|program| keys::keep_config_service(&program.service.path, &key_paths, serves)).collect();
     // The drivers ask for their firmware by name, and the kernel looks only
     // in folders of its own unless told to pass on what it does not find
     // there to ueventd, which looks in the recovery's firmware folders.

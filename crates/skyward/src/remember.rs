@@ -86,18 +86,57 @@ pub fn read() -> Option<Vec<u8>> {
     }
 }
 
+/// Whether this failure is the first to be told to the kernel log: the same
+/// write is tried at every start, and the line is worth one entry, not one
+/// per start.
+fn first_note(seen: &std::sync::atomic::AtomicBool) -> bool {
+    !seen.swap(true, std::sync::atomic::Ordering::Relaxed)
+}
+
+static NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Do `work` with the partition writable, and read-only again afterwards.
+/// Where `/metadata` is not mounted yet it is mounted read-only and made
+/// writable for as long as this takes, as reading the settings does; where
+/// it cannot be made writable, the failure is told to the kernel log once.
 fn writable<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
     let at = Path::new(METADATA);
     let mounted = skyward_block::mount::is_mount_point(at)?;
     if mounted {
         skyward_block::mount::remount_writable(at, true).context("make /metadata writable")?;
+    } else {
+        skyward_block::mount::mount_ro(&Path::new(skyward_block::BY_NAME).join("metadata"), at)
+            .context("mount /metadata to keep the screen lock")?;
+        if let Err(e) = skyward_block::mount::remount_writable(at, true) {
+            let _ = skyward_block::mount::umount(at);
+            return Err(e).context("make /metadata writable to keep the screen lock");
+        }
     }
     let done = work();
     if mounted {
         let _ = skyward_block::mount::remount_writable(at, false);
+    } else {
+        let _ = skyward_block::mount::umount(at);
+    }
+    if let Err(e) = &done
+        && first_note(&NOTED)
+    {
+        let _ = skyward_sys::kmsg(&format!("the screen lock was not kept: {e:#}"));
     }
     done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_screen_lock_that_will_not_be_kept_is_noted_once() {
+        let seen = std::sync::atomic::AtomicBool::new(false);
+        assert!(first_note(&seen));
+        assert!(!first_note(&seen), "the same failure at the next start is not told again");
+        assert!(!first_note(&seen));
+    }
 }
 
 /// Keep `credential` for the starts that follow.

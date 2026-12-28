@@ -470,11 +470,22 @@ fn ready(s: &Service) -> Result<()> {
 /// How many times a program that ends at once is started again before it
 /// is left alone: one that cannot run would otherwise be started every
 /// second for as long as the recovery is up.
-#[allow(dead_code)]
 const RESTARTS: u32 = 5;
 
-fn supervise(s: &Service, who: &Credentials, given: &Given) -> ! {
-    let mut waits = 0;
+/// How long a program that ended sooner than it could have been ready waits
+/// before it is started again, by how many times it has done so: `None` once
+/// it has done so `RESTARTS` times and is left alone, with one line in the
+/// kernel log saying so.
+fn restart_wait(rapid: u32) -> Option<Duration> {
+    if rapid > RESTARTS {
+        return None;
+    }
+    Some(RESTART_WAITS[(rapid as usize).saturating_sub(1).min(RESTART_WAITS.len() - 1)])
+}
+
+fn supervise(s: &Service, who: &Credentials, given: &Given) {
+    let name = Path::new(&s.path).file_name().map_or_else(|| s.path.clone(), |n| n.to_string_lossy().into_owned());
+    let mut rapid = 0u32;
     loop {
         let started = Instant::now();
         let ended = match running(&s.path) {
@@ -487,15 +498,45 @@ fn supervise(s: &Service, who: &Credentials, given: &Given) -> ! {
         };
         let _ = skyward_sys::kmsg(&line);
         if started.elapsed() < RESTART_DELAY {
+            // A program that forks and leaves its child running as itself,
+            // as qseecomd does, ends at once while the child keeps going:
+            // that is how it starts, and starting it again would only make
+            // a second copy that cannot have the same devices.
+            if let Some(pid) = running_named(&name) {
+                let _ = skyward_sys::kmsg(&format!("{}: left its child running as pid {pid}", s.path));
+                let _ = wait_for(pid);
+                rapid = 0;
+                continue;
+            }
             // It ends sooner than it could have been ready: something this
             // recovery gives it is not what it wants, and starting it at the
-            // same pace again only costs the phone. The wait grows.
-            let wait = RESTART_WAITS[waits.min(RESTART_WAITS.len() - 1)];
-            waits += 1;
-            thread::sleep(wait);
+            // same pace again only costs the phone. The wait grows, and it
+            // is left alone after a few tries.
+            rapid += 1;
+            match restart_wait(rapid) {
+                Some(wait) => thread::sleep(wait),
+                None => {
+                    let _ = skyward_sys::kmsg(&format!("{}: left alone after {rapid} quick exits", s.path));
+                    return;
+                }
+            }
         } else {
-            waits = 0;
+            rapid = 0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_keeps_ending_at_once_is_left_alone_after_its_restarts() {
+        assert_eq!(restart_wait(1), Some(Duration::from_secs(1)));
+        assert_eq!(restart_wait(2), Some(Duration::from_secs(2)));
+        assert_eq!(restart_wait(5), Some(Duration::from_secs(30)));
+        assert_eq!(restart_wait(6), None, "left alone after five quick exits are started again");
+        assert_eq!(restart_wait(99), None);
     }
 }
 

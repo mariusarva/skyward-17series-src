@@ -103,6 +103,24 @@ pub fn serves_elements(steps: &[Step]) -> bool {
     steps.contains(&Step::ServeElements)
 }
 
+/// Whether `path` is the phone's own se_omapi, which is not to start where
+/// the recovery serves Android's secure element service itself: the service
+/// directory takes the first registration of that name and turns the other
+/// away, which ends the program that is turned away.
+pub fn omapi_clash(path: &str, serves_elements: bool) -> bool {
+    serves_elements && Path::new(path).file_name().is_some_and(|name| name.to_string_lossy() == "se_omapi")
+}
+
+/// Whether the configuration's program is the recovery's to start: not where
+/// the phone's keys start the same program by the same path, as qseecomd and
+/// the secure element's service are named by both, and not where it is the
+/// phone's se_omapi and the recovery serves that service itself. A second
+/// copy cannot have the same devices or service name, and a program the
+/// service directory turns away ends at once and is started again.
+pub fn keep_config_service(path: &str, started_by_keys: &[String], serves_elements: bool) -> bool {
+    !omapi_clash(path, serves_elements) && !started_by_keys.iter().any(|started| started == path)
+}
+
 /// How long a driver may take to have its node made once its module is
 /// loaded: it makes its device as it takes its chip up, and ueventd makes
 /// the node once the kernel has told it of the device.
@@ -129,9 +147,16 @@ fn drive(driver: &Driver, modules: &[PathBuf]) -> Result<()> {
 /// secure element through it starts. Each program names every folder its
 /// libraries are looked for in.
 pub fn start(steps: &[Step], modules: &[PathBuf]) -> Result<()> {
+    let serves = serves_elements(steps);
     for step in steps {
         match step {
-            Step::Start(program) => crate::services::start(std::slice::from_ref(program.as_ref()), None)?,
+            Step::Start(program) => {
+                if omapi_clash(&program.service.path, serves) {
+                    skyward_sys::kmsg(&format!("{} is not started: the recovery serves {} itself", program.service.path, skyward_omapi::SERVICE))?;
+                    continue;
+                }
+                crate::services::start(std::slice::from_ref(program.as_ref()), None)?;
+            }
             Step::Drive(driver) => drive(driver, modules)?,
             Step::ServeElements => {
                 let readers = skyward_omapi::start()?;
@@ -140,6 +165,51 @@ pub fn start(steps: &[Step], modules: &[PathBuf]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use skyward_config::Service;
+    use skyward_programs::secure::Started;
+
+    fn started(path: &str) -> Step {
+        Step::Start(Box::new(Started {
+            service: Service {
+                path: path.into(),
+                args: Vec::new(),
+                libraries: Vec::new(),
+                oneshot: false,
+                ready_property: None,
+                ready_service: None,
+                registers: Vec::new(),
+                ready_hardware_service: None,
+                when: None,
+                user: None,
+                groups: Vec::new(),
+                capabilities: Vec::new(),
+                optional: true,
+            },
+            sockets: Vec::new(),
+            environment: Vec::new(),
+            anew: false,
+        }))
+    }
+
+    #[test]
+    fn the_vendor_omapi_is_not_kept_where_the_recovery_serves_the_service_itself() {
+        let steps = vec![started("/sbin/se_omapi"), started("/sbin/qseecomd")];
+        let serving = vec![Step::ServeElements];
+        assert!(serves_elements(&serving));
+        assert!(omapi_clash("/sbin/se_omapi", true));
+        assert!(!omapi_clash("/sbin/se_omapi", false), "the vendor omapi is kept where the recovery serves nothing");
+        assert!(!omapi_clash("/sbin/qseecomd", true));
+        let key_paths: Vec<String> = programs(&steps).iter().map(|p| p.service.path.clone()).collect();
+        assert!(!keep_config_service("/sbin/se_omapi", &key_paths, true));
+        assert!(keep_config_service("/sbin/se_omapi", &[], false));
+        assert!(!keep_config_service("/sbin/qseecomd", &key_paths, false), "a program the keys' steps start is not started twice by the configuration");
+        assert!(keep_config_service("/sbin/android.hardware.boot-service.qti", &key_paths, true));
+    }
 }
 
 /// What `steps` are, a line each, as the `keys` command prints them.
