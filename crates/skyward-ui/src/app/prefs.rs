@@ -15,11 +15,18 @@ pub enum Slider {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Switch {
+    /// A charge step, chosen on the charge page.
+    ChargeStep(crate::app::ChargeMode),
+    /// Step the charge down when the battery grows too warm.
+    ThermalGuard,
     Vibrate,
     /// Offer internal storage to a computer over USB.
     FileTransfer,
     /// Give a computer a root shell over adb.
     Adb,
+    /// Keep the screen lock entered on the decrypt page, so the data
+    /// partition opens by itself at the next starts.
+    RememberLock,
     /// Compress a backup.
     Compress,
     /// Read a backup back once it is written.
@@ -31,6 +38,10 @@ pub enum Switch {
     /// over.
     KeepRecovery,
     Wlan,
+    /// The WLAN is turned on as the recovery starts.
+    WlanAuto,
+    /// A network joined is kept for the starts after.
+    WlanKeep,
     /// Show the password typed rather than a dot for each character.
     ShowPassword,
     /// Keep the time zone the installed system is set to.
@@ -462,6 +473,22 @@ mod tests {
     }
 
     #[test]
+    fn detailed_switch_feedback_respects_the_vibration_setting() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Settings, W, H, PPD);
+        app.enable_detailed_haptics();
+        assert!(tap_at(&mut app, &f, &i, Action::Toggle(Switch::Vibrate), 500).is_empty());
+        let action = Action::Toggle(Switch::FileTransfer);
+        let (_, y) = spot(&mut app, &f, &i, action);
+        if y > H as f32 * 0.9 {
+            scroll_to(&mut app, &f, y - H as f32 * 0.8, 600);
+        }
+        assert_eq!(tap_at(&mut app, &f, &i, action, 2000), [Effect::FileTransfer(false)]);
+        assert_eq!(app.activate(Action::Toggle(Switch::Vibrate), 2500), [Effect::HapticScene(HapticScene::Switch)]);
+        assert_eq!(tap_at(&mut app, &f, &i, action, 3000), [Effect::HapticScene(HapticScene::Switch), Effect::FileTransfer(true)]);
+    }
+
+    #[test]
     fn the_adb_switch_has_the_runtime_follow_it_and_leaves_file_transfer_alone() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Settings, W, H, PPD);
@@ -563,6 +590,23 @@ mod tests {
     }
 
     #[test]
+    fn detailed_slider_feedback_limits_drag_pulses_and_previews_the_final_detent() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Settings, W, H, PPD);
+        app.enable_detailed_haptics();
+        let track = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Slider(Slider::Vibration)).unwrap().rect;
+        let y = track.centre().1 - app.top().1;
+        let x = |position| track.x + track.h / 2.0 + (track.w - track.h) * position;
+        let cue = [Effect::HapticScene(HapticScene::Slider)];
+        assert_eq!(app.touch(Touch::Down(0, x(0.2), y), &f, 100), cue);
+        assert!(app.touch(Touch::Move(0, x(0.5), y), &f, 120).is_empty());
+        assert_eq!(app.touch(Touch::Move(0, x(0.8), y), &f, 200), cue);
+        assert!(app.touch(Touch::Move(0, x(1.0), y), &f, 230).is_empty());
+        assert_eq!(app.touch(Touch::Up(0), &f, 240), cue);
+        assert_eq!(app.state.vibration, 1.0);
+    }
+
+    #[test]
     fn the_language_chosen_is_spoken_on_every_page() {
         let (f, i) = (fonts(), info());
         let mut app = opened(Screen::Settings, &f, &i);
@@ -638,7 +682,7 @@ mod tests {
     fn logs_are_exported_as_ticked_where_they_can_go() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Logs, W, H, PPD);
-        let both = Effect::ExportLogs { logs: vec![Log::Recovery, Log::Kernel], storage: false };
+        let both = Effect::ExportLogs { logs: vec![Log::Recovery, Log::Kernel], into: LogsTo::Temporary };
         assert_eq!(tap(&mut app, &f, &i, Action::ExportLogs), vec![both], "both, to the temporary folder, at first");
         tap(&mut app, &f, &i, Action::LogPart(0));
         tap(&mut app, &f, &i, Action::LogsTo(1));
@@ -646,9 +690,22 @@ mod tests {
         app.tick(1000);
         assert_eq!(app.deadline(1000), Some(TOAST_MS), "and says so");
         app.data_waiting(None);
-        assert_eq!(tap(&mut app, &f, &i, Action::ExportLogs), vec![Effect::ExportLogs { logs: vec![Log::Kernel], storage: true }]);
+        assert_eq!(tap(&mut app, &f, &i, Action::ExportLogs), vec![Effect::ExportLogs { logs: vec![Log::Kernel], into: LogsTo::Storage }]);
         tap(&mut app, &f, &i, Action::LogPart(1));
         assert!(tap(&mut app, &f, &i, Action::ExportLogs).is_empty(), "nothing ticked, nothing saved");
+    }
+
+    #[test]
+    fn logs_go_to_the_persist_partition_with_the_owner_s_files_closed() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Logs, W, H, PPD);
+        tap(&mut app, &f, &i, Action::LogsTo(2));
+        assert_eq!(app.state.logs_to, 2, "the third place is the persist partition");
+        assert_eq!(
+            tap(&mut app, &f, &i, Action::ExportLogs),
+            vec![Effect::ExportLogs { logs: vec![Log::Recovery, Log::Kernel], into: LogsTo::Persist }],
+            "persist needs no unlock, so the export goes with the data partition shut"
+        );
     }
 
     #[test]
@@ -664,13 +721,13 @@ mod tests {
         assert_eq!(offered(&mut app), [Action::LogPart(0), Action::LogPart(1), Action::LogPart(2)], "logd runs");
         app.set_log_sources(LogSources { system: false, kept: 3 });
         assert_eq!(offered(&mut app), [Action::LogPart(0), Action::LogPart(1), Action::LogPart(3)], "the kernel kept records");
-        let all_there = Effect::ExportLogs { logs: vec![Log::Recovery, Log::Kernel, Log::LastStart], storage: false };
+        let all_there = Effect::ExportLogs { logs: vec![Log::Recovery, Log::Kernel, Log::LastStart], into: LogsTo::Temporary };
         assert_eq!(tap(&mut app, &f, &i, Action::ExportLogs), vec![all_there], "a log the phone has not is not exported, though ticked");
         app.set_log_sources(LogSources { system: true, kept: 3 });
         tap(&mut app, &f, &i, Action::LogPart(0));
         tap(&mut app, &f, &i, Action::LogPart(1));
         tap(&mut app, &f, &i, Action::LogPart(3));
-        assert_eq!(tap(&mut app, &f, &i, Action::ExportLogs), vec![Effect::ExportLogs { logs: vec![Log::System], storage: false }]);
+        assert_eq!(tap(&mut app, &f, &i, Action::ExportLogs), vec![Effect::ExportLogs { logs: vec![Log::System], into: LogsTo::Temporary }]);
         app.set_log_sources(LogSources::default());
         assert!(tap(&mut app, &f, &i, Action::ExportLogs).is_empty(), "nothing ticked of what there is, nothing saved");
     }

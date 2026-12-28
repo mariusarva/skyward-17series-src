@@ -20,8 +20,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// A program that ends sooner than this after starting waits this long
-/// before it is started again.
+/// before it is started again, and one that keeps doing so waits longer each
+/// time: a program this recovery cannot run as it starts it would otherwise
+/// cost a start every second, and write a line a second in the kernel log and
+/// in the phone's own.
 const RESTART_DELAY: Duration = Duration::from_secs(1);
+const RESTART_WAITS: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+];
 
 /// How long a program gets to become what it says it will be.
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -412,6 +422,7 @@ fn ready(s: &Service) -> Result<()> {
 }
 
 fn supervise(s: &Service, who: &Credentials, given: &Given) -> ! {
+    let mut waits = 0;
     loop {
         let started = Instant::now();
         let ended = match running(&s.path) {
@@ -424,7 +435,14 @@ fn supervise(s: &Service, who: &Credentials, given: &Given) -> ! {
         };
         let _ = skyward_sys::kmsg(&line);
         if started.elapsed() < RESTART_DELAY {
-            thread::sleep(RESTART_DELAY);
+            // It ends sooner than it could have been ready: something this
+            // recovery gives it is not what it wants, and starting it at the
+            // same pace again only costs the phone. The wait grows.
+            let wait = RESTART_WAITS[waits.min(RESTART_WAITS.len() - 1)];
+            waits += 1;
+            thread::sleep(wait);
+        } else {
+            waits = 0;
         }
     }
 }
@@ -485,8 +503,10 @@ fn command(s: &Service, who: &Credentials, given: &Given, handed: &[(String, Own
 
 /// Lock in memory every file the running programs have mapped or open on
 /// the `mounted` partitions, so they keep working once those partitions
-/// are written over, and give the mount points the files are on. The
-/// locked mappings stay for the rest of the recovery's life.
+/// are written over, and give the mount points of the partitions in use:
+/// those the files are on, and those a bundle of libraries was opened from.
+/// A file in a bundle is on the partition the bundle is. The locked
+/// mappings stay for the rest of the recovery's life.
 pub fn pin(services: &[Service], mounted: &[Mounted]) -> Result<Vec<PathBuf>> {
     let mut files = BTreeSet::new();
     // A program run once has ended, and one between restarts has nothing in
@@ -505,16 +525,29 @@ pub fn pin(services: &[Service], mounted: &[Mounted]) -> Result<Vec<PathBuf>> {
             }
         }
     }
+    // Where each partition's files show: where it is mounted, and where the
+    // bundles opened from it are.
+    let mut places: Vec<(PathBuf, &PathBuf)> = mounted.iter().map(|m| (m.mount_point.clone(), &m.mount_point)).collect();
     let mut busy: Vec<PathBuf> = Vec::new();
+    for bundle in skyward_block::loopdev::opened()? {
+        let Some(m) = mounted.iter().find(|m| bundle.file.starts_with(&m.mount_point)) else { continue };
+        places.extend(skyward_block::mount::points_of(bundle.device)?.into_iter().map(|at| (at, &m.mount_point)));
+        // The bundle's device has its file open even while no program has
+        // a library of it mapped.
+        let _ = skyward_sys::kmsg(&format!("{} is in use: {} is open", m.mount_point.display(), bundle.file.display()));
+        if !busy.contains(&m.mount_point) {
+            busy.push(m.mount_point.clone());
+        }
+    }
     for file in files {
-        let Some(m) = mounted.iter().find(|m| file.starts_with(&m.mount_point)) else { continue };
+        let Some((_, point)) = places.iter().find(|(at, _)| file.starts_with(at)) else { continue };
         if !fs::metadata(&file).with_context(|| format!("stat {}", file.display()))?.is_file() {
             continue;
         }
         lock(&file)?;
         let _ = skyward_sys::kmsg(&format!("kept {} in memory", file.display()));
-        if !busy.contains(&m.mount_point) {
-            busy.push(m.mount_point.clone());
+        if !busy.contains(point) {
+            busy.push(point.to_path_buf());
         }
     }
     Ok(busy)

@@ -55,9 +55,14 @@ impl Saved {
 }
 
 /// The networks kept, the one joined last first, each name once.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedNetworks {
     networks: Vec<Saved>,
+    /// The WLAN is turned on as the recovery starts.
+    auto: bool,
+    /// A network joined on the page is kept, with its password, so that the
+    /// next start joins it again.
+    keep: bool,
 }
 
 /// The networks as their file holds them.
@@ -65,6 +70,17 @@ pub struct SavedNetworks {
 struct File {
     #[serde(default)]
     networks: Vec<Entry>,
+    /// Both are on where the file does not say: a recovery that keeps nothing
+    /// and joins nothing by itself is what a file written by an older version
+    /// asks for, and that is not what a phone wants of its WLAN.
+    #[serde(default = "yes")]
+    auto: bool,
+    #[serde(default = "yes")]
+    keep: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize)]
@@ -79,7 +95,35 @@ struct Entry {
     hidden: bool,
 }
 
+impl Default for SavedNetworks {
+    /// No network kept, and the WLAN comes up by itself and keeps what it
+    /// joins: a recovery whose file says nothing behaves as the phone wants.
+    fn default() -> Self {
+        SavedNetworks { networks: Vec::new(), auto: true, keep: true }
+    }
+}
+
 impl SavedNetworks {
+    /// The WLAN is turned on as the recovery starts.
+    pub fn auto(&self) -> bool {
+        self.auto
+    }
+
+    /// A network joined on the page is kept for the starts after.
+    pub fn keep(&self) -> bool {
+        self.keep
+    }
+
+    /// Turn the WLAN's own start on or off.
+    pub fn set_auto(&mut self, on: bool) {
+        self.auto = on;
+    }
+
+    /// Turn keeping a network joined on or off.
+    pub fn set_keep(&mut self, on: bool) {
+        self.keep = on;
+    }
+
     /// Read networks as [`SavedNetworks::text`] writes them. One whose name
     /// is no network's, or whose protection this version does not join, is
     /// left out, as is one named a second time.
@@ -94,7 +138,7 @@ impl SavedNetworks {
             }
             networks.push(Saved { ssid, security, password: Secret(entry.password), hidden: entry.hidden });
         }
-        Ok(SavedNetworks { networks })
+        Ok(SavedNetworks { networks, auto: file.auto, keep: file.keep })
     }
 
     /// The networks as their file holds them.
@@ -105,7 +149,7 @@ impl SavedNetworks {
             password: n.password.0.clone(),
             hidden: n.hidden,
         };
-        let file = File { networks: self.networks.iter().map(entry).collect() };
+        let file = File { networks: self.networks.iter().map(entry).collect(), auto: self.auto, keep: self.keep };
         serde_json::to_string_pretty(&file).expect("networks always make JSON") + "\n"
     }
 
@@ -192,7 +236,7 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&all.text()).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({ "networks": [
+            serde_json::json!({ "auto": true, "keep": true, "networks": [
                 { "ssid": "536b7977617264", "security": "psk", "password": "secret12", "hidden": true },
                 { "ssid": "4f70656e", "security": "open", "hidden": false },
             ] })

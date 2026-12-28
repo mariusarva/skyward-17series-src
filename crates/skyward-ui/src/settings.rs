@@ -22,7 +22,7 @@ const USB_DRIVE: &str = "usb_drive";
 /// The logs the page that exports them offers, and where they go, by name,
 /// in the order of the page.
 const LOGS: [&str; 4] = ["recovery", "kernel", "system", "last_start"];
-const LOG_PLACES: [&str; 2] = ["temporary", "storage"];
+const LOG_PLACES: [&str; 3] = ["temporary", "storage", "persist"];
 
 /// The settings as they are kept. A value missing is the one a recovery
 /// starts with, and one this version does not know is left out.
@@ -58,9 +58,17 @@ pub struct Settings {
     pub file_transfer: bool,
     /// A computer connected over USB gets a root shell over adb.
     pub adb: bool,
+    /// The screen lock entered on the decrypt page is kept, so that the data
+    /// partition opens by itself at the next starts of this recovery. What is
+    /// kept is sealed in a file of its own, never written here.
+    pub remember_lock: bool,
     /// The WLAN's switch is on, and the WLAN comes on again with the
     /// recovery.
     pub wlan: bool,
+    /// How fast the phone is let to charge, by the name of its step.
+    pub charge_mode: String,
+    /// Step the charge down when the battery grows too warm.
+    pub thermal_guard: bool,
     pub install: Install,
     pub backup: Backup,
     pub logs: Logs,
@@ -143,7 +151,10 @@ impl Settings {
             vibration: state.vibration,
             file_transfer: state.file_transfer,
             adb: state.adb,
+            remember_lock: state.remember_lock,
             wlan: state.wlan_on,
+            charge_mode: state.charge_mode.name().to_string(),
+            thermal_guard: state.thermal_guard,
             install: Install { check_signature: state.check_signature, keep_recovery: state.keep_recovery },
             backup: Backup {
                 parts: names(&state.backup, &PARTS),
@@ -207,8 +218,13 @@ impl Settings {
         }
         state.file_transfer = self.file_transfer;
         state.adb = self.adb;
+        state.remember_lock = self.remember_lock;
         state.wlan_on = self.wlan;
         state.check_signature = self.install.check_signature;
+        if let Some(mode) = crate::app::ChargeMode::named(&self.charge_mode) {
+            state.charge_mode = mode;
+        }
+        state.thermal_guard = self.thermal_guard;
         state.keep_recovery = self.install.keep_recovery;
         state.backup = picked(&self.backup.parts, &PARTS);
         match self.backup.to.as_str() {
@@ -262,6 +278,13 @@ impl Kept {
     /// and with none held, as a recovery starts with.
     pub fn adb(&self) -> bool {
         self.held().map_or_else(|| Settings::default().adb, |settings| settings.adb)
+    }
+
+    /// Whether the decrypt page keeps the screen lock it opens the data
+    /// partition with, as the settings leave it: as they say, and with none
+    /// held, as a recovery starts with.
+    pub fn remember_lock(&self) -> bool {
+        self.held().is_some_and(|settings| settings.remember_lock)
     }
 }
 
@@ -505,3 +528,54 @@ mod tests {
         keeper.due(dark.clone(), 20_000);
         assert_eq!(keeper.due(dark.clone(), 22_000), Some(dark), "erasing takes the file with it, so it is written again");
     }}
+
+/// A set of IPv4 addresses typed on the WLAN page, kept as it was typed: the
+/// page parses them when it applies them, and says what is wrong with one it
+/// cannot.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StaticV4 {
+    pub address: String,
+    pub mask: String,
+    pub gateway: String,
+    /// One address, or several told apart by commas or spaces.
+    pub dns: String,
+}
+
+impl StaticV4 {
+    /// The set as addresses, or why one of them does not read as one. DNS left
+    /// empty takes the gateway, which is what a network whose router resolves
+    /// names wants.
+    pub fn parsed(&self) -> Result<Static, String> {
+        let at = |what: &str, text: &str| -> Result<std::net::Ipv4Addr, String> {
+            text.trim().parse().map_err(|_| format!("{what} is not an address: {}", text.trim()))
+        };
+        let address = at("the address", &self.address)?;
+        let mask = at("the mask", &self.mask)?;
+        let gateway = at("the gateway", &self.gateway)?;
+        // A gateway on another network is the one mistake the kernel refuses
+        // anyway, and it is worth saying here in the page's own words rather
+        // than as an error from a write.
+        let reach = u32::from(mask).count_ones();
+        if reach < 32 && (u32::from(address) & u32::from(mask)) != (u32::from(gateway) & u32::from(mask)) {
+            return Err(format!("{gateway} is not on the same network as {address}/{mask}"));
+        }
+        let mut dns = Vec::new();
+        for word in self.dns.split([',', ' ', '\t']).filter(|w| !w.trim().is_empty()) {
+            dns.push(at("a DNS server", word)?);
+        }
+        if dns.is_empty() {
+            dns.push(gateway);
+        }
+        Ok(Static { address, mask, gateway, dns })
+    }
+}
+
+/// A set of IPv4 addresses, read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Static {
+    pub address: std::net::Ipv4Addr,
+    pub mask: std::net::Ipv4Addr,
+    pub gateway: std::net::Ipv4Addr,
+    pub dns: Vec<std::net::Ipv4Addr>,
+}

@@ -16,6 +16,52 @@ pub enum Missing {
     Details,
 }
 
+/// How fast the phone is let to charge. A step only decides which of Xiaomi's
+/// services the recovery starts, and those are settled once, as it comes up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ChargeMode {
+    /// Neither service: the kernel holds the current at the ceiling it sets
+    /// for a battery it has not been told passed its check.
+    #[default]
+    Plain,
+    /// Xiaomi's charging service passes the battery's check on: the ceiling
+    /// lifts to what a plain power-delivery connection gives.
+    Fast,
+    /// That service and Xiaomi's secret keeper, which has the charger
+    /// verified: the protocol may go on to the adjustable kind.
+    Fastest,
+}
+
+impl ChargeMode {
+    pub const ALL: [ChargeMode; 3] = [ChargeMode::Plain, ChargeMode::Fast, ChargeMode::Fastest];
+    pub fn name(self) -> &'static str {
+        match self {
+            ChargeMode::Plain => "plain",
+            ChargeMode::Fast => "fast",
+            ChargeMode::Fastest => "fastest",
+        }
+    }
+    pub fn named(name: &str) -> Option<ChargeMode> {
+        ChargeMode::ALL.into_iter().find(|mode| mode.name() == name)
+    }
+    pub fn charging_service(self) -> bool {
+        matches!(self, ChargeMode::Fast | ChargeMode::Fastest)
+    }
+    pub fn secret_keeper(self) -> bool {
+        matches!(self, ChargeMode::Fastest)
+    }
+    pub fn stepped_down(self) -> Option<ChargeMode> {
+        match self {
+            ChargeMode::Plain => None,
+            ChargeMode::Fast => Some(ChargeMode::Plain),
+            ChargeMode::Fastest => Some(ChargeMode::Fast),
+        }
+    }
+    pub fn guarded(self) -> bool {
+        !matches!(self, ChargeMode::Plain)
+    }
+}
+
 /// Choices the pages show and the user changes, and where installing
 /// stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,6 +100,13 @@ pub struct State {
     pub file_transfer: bool,
     /// A computer connected over USB gets a root shell over adb.
     pub adb: bool,
+    /// The screen lock entered on the decrypt page is kept, so that the data
+    /// partition opens by itself at the next starts of this recovery.
+    pub remember_lock: bool,
+    /// Keeping the screen lock is being asked about: what it puts at risk is
+    /// said under the switch, and the switch is turned on only once the
+    /// slide below it is taken across.
+    pub asking_remember: bool,
     pub reboot: usize,
     /// What the wipe page has chosen, by place in [`WIPES`].
     pub wipe: [bool; WIPES.len()],
@@ -105,6 +158,37 @@ pub struct State {
     /// it could not.
     pub mounts: Result<Vec<MountRow>, String>,
     pub mount_failure: Option<MountFailure>,
+    /// The modules the phone's own system loads, as the page last read them;
+    /// none until it has asked.
+    pub modules: Option<Result<Vec<ModuleRow>, String>>,
+    /// The module the details page shows, by its place in the list read.
+    pub module: Option<usize>,
+    /// The apps installed in the data partition, as they were read; none
+    /// until the page has asked.
+    pub apps: Option<Result<Vec<DataApp>, String>>,
+    /// What the charger is doing, as the runtime last read it; none where
+    /// nothing is plugged in.
+    pub charging: Option<crate::charge::ChargeNow>,
+    /// How fast the phone is let to charge.
+    pub charge_mode: ChargeMode,
+    /// Step the charge down when the battery grows too warm.
+    pub thermal_guard: bool,
+    /// The WLAN is turned on as the recovery starts.
+    pub wlan_auto: bool,
+    /// A network joined is kept, with its password, for the starts after.
+    pub wlan_keep: bool,
+    /// The address set typed on the WLAN page, kept as typed.
+    /// Manual addressing is on: the network joined takes the address below
+    /// rather than asking for one over DHCP.
+    /// Which of the address set's fields is being typed into, with the text
+    /// typed so far.
+    /// The app the list asked about taking off, by its package. A package
+    /// rather than a place in the list: the list is read again after every
+    /// change and its order is by install time, so a place would point at
+    /// another app by the time the slide came back.
+    pub asking_app: Option<String>,
+    // The place in the app list of the one whose page is open.
+    pub app_at: Option<usize>,
     /// Which of [`BACKUP_PARTS`] a backup takes.
     pub backup: [bool; 5],
     /// Where a backup goes.
@@ -283,6 +367,8 @@ impl Default for State {
             vibration: SLIDER_START,
             file_transfer: true,
             adb: true,
+            remember_lock: false,
+            asking_remember: false,
             reboot: 0,
             wipe: [false; WIPES.len()],
             keep_backups: true,
@@ -306,6 +392,16 @@ impl Default for State {
             reflash: None,
             mounts: Ok(Vec::new()),
             mount_failure: None,
+            modules: None,
+            module: None,
+            apps: None,
+            charging: None,
+            charge_mode: ChargeMode::default(),
+            thermal_guard: false,
+            wlan_auto: true,
+            wlan_keep: true,
+            asking_app: None,
+            app_at: None,
             backup: [true, true, false, false, true],
             backup_to: Place::Storage,
             compress: false,
@@ -548,5 +644,26 @@ impl State {
             Screen::Systems => self.dual_boot,
             _ => true,
         }
+    }
+}
+
+#[cfg(test)]
+mod charge_mode_tests {
+    use super::ChargeMode;
+
+    #[test]
+    fn charge_steps_round_trip_by_name_and_decide_the_services() {
+        for mode in ChargeMode::ALL {
+            assert_eq!(ChargeMode::named(mode.name()), Some(mode));
+        }
+        assert_eq!(ChargeMode::default(), ChargeMode::Plain);
+        assert!(!ChargeMode::Plain.charging_service());
+        assert!(ChargeMode::Fast.charging_service());
+        assert!(!ChargeMode::Fast.secret_keeper());
+        assert!(ChargeMode::Fastest.charging_service());
+        assert!(ChargeMode::Fastest.secret_keeper());
+        assert_eq!(ChargeMode::Fastest.stepped_down(), Some(ChargeMode::Fast));
+        assert_eq!(ChargeMode::Fast.stepped_down(), Some(ChargeMode::Plain));
+        assert_eq!(ChargeMode::Plain.stepped_down(), None);
     }
 }

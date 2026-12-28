@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "android")]
 mod backup;
 #[cfg(target_os = "android")]
+mod charge;
 mod decrypt;
 #[cfg(target_os = "android")]
 mod filework;
@@ -19,6 +20,8 @@ mod haptics;
 mod input;
 #[cfg(target_os = "android")]
 mod keys;
+#[cfg(target_os = "android")]
+mod remember;
 #[cfg(target_os = "android")]
 mod merge;
 #[cfg(target_os = "android")]
@@ -37,6 +40,8 @@ mod secure;
 mod services;
 #[cfg(target_os = "android")]
 mod settings;
+#[cfg(target_os = "android")]
+mod timing;
 #[cfg(target_os = "android")]
 mod systems;
 #[cfg(target_os = "android")]
@@ -226,15 +231,85 @@ enum Cmd {
     },
 }
 
+/// Whether the binary was started by init as the recovery service rather
+/// than as a CLI invocation (such as `/system/bin/recovery weaver` or
+/// `/system/bin/recovery --help`). Stock init scripts invoke `recovery`
+/// either with no arguments or with a recovery flag such as
+/// `--wipe_data_skip_preinstall`.
+fn starts_as_recovery(name: &std::ffi::OsStr, args: &[std::ffi::OsString]) -> bool {
+    if name != "recovery" {
+        return false;
+    }
+    match args.first().and_then(|arg| arg.to_str()) {
+        None => true,
+        Some("-h" | "--help" | "-V" | "--version") => false,
+        Some(arg) => arg.starts_with("--"),
+    }
+}
+
 fn main() -> Result<()> {
-    // init starts the recovery service by path with no arguments.
+    // The recovery's own stderr does not reach the kernel log on this phone,
+    // so a panic or a stack overflow leaves nothing behind to read. Keep it in
+    // a file on the unencrypted partition when that is already mounted, and
+    // run the recovery on a stack of its own, larger than the one the kernel
+    // hands a service: the pages of a phoneful of apps and the panel's face
+    // are drawn deep enough to have run off the smaller one.
+    keep_stderr();
+    let handle = std::thread::Builder::new()
+        .name("skyward".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(run_main)?;
+    let outcome = match handle.join() {
+        Ok(ran) => ran,
+        Err(_) => Err(anyhow::anyhow!("the recovery stopped in its own thread")),
+    };
+    if let Err(e) = &outcome {
+        let _ = skyward_sys::kmsg(&format!("the recovery stopped with an error: {e:#}"));
+    }
+    outcome
+}
+
+/// Keep what Rust writes about a panic or an overflow where this phone can read
+/// it afterwards: `dup2` the file onto stderr. Done twice, since the partition
+/// the file lives on may not be mounted on the first try.
+fn keep_stderr() {
+    use std::os::unix::io::AsRawFd;
+    const FILE: &str = "/mnt/vendor/persist/skyward/logs/live/stderr.log";
+    if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(FILE) {
+        unsafe { libc::dup2(file.as_raw_fd(), 2) };
+        std::mem::forget(file);
+    }
+}
+
+fn run_main() -> Result<()> {
+    // The keys side's own words go through skyward-crypto's writer, and kmsg
+    // is the only place that is still readable after a start: a phone's
+    // recovery stderr does not reach the kernel log.
+    skyward_crypto::set_logger(|line| {
+        let _ = skyward_sys::kmsg(line);
+    });
+    //// A panic in a page or an effect ends the recovery with nothing on the
+    //// screen and only stderr, which this phone does not keep. Send the panic
+    //// through the same writer so the reason lands in the persist log.
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let where_ = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_else(|| "?".into());
+        let what = info.payload().downcast_ref::<&str>().copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(|s| s.as_str()))
+            .unwrap_or("panic");
+        skyward_crypto::log(format!("SKYWARD PANIC at {where_}: {what}"));
+        prev(info);
+    }));
+    // init starts the recovery service by path with no arguments (or a stock
+    // recovery flag); subcommands such as `/system/bin/recovery weaver` run
+    // through the CLI instead of starting a second recovery service.
     let started_as = std::env::args_os().next().unwrap_or_default();
     let name = Path::new(&started_as).file_name().unwrap_or_default();
-    if name == "recovery" {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if starts_as_recovery(name, &args) {
         return recovery();
     }
     // Install scripts run the commands linked to this binary by their names.
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
     if let Some(code) = skyward_install::commands::run(name, &args) {
         std::process::exit(code);
     }
@@ -772,6 +847,25 @@ fn adopt_installed_version(props: &std::collections::HashMap<String, String>) ->
 /// goes on stays in misc until the work is done; any other is cleared at
 /// once, so that any reboot from here boots the system. Failures go to the
 /// kernel log and still end the process, which init then starts again.
+/// The configuration this phone is to be read as.
+///
+/// One image serves a whole series: the build carries a file for each of its
+/// phones beside the plain one, named after the SKU the bootloader reports
+/// (`skyward/device-pudding.toml` for `ro.boot.hardware.sku=pudding`). The
+/// plain `skyward/device.toml` is what is read when the SKU names none of
+/// them, so an image packed for one phone still starts on it, and a phone the
+/// build does not know is told so rather than read as another phone's.
+fn configuration() -> PathBuf {
+    let root = Path::new("/");
+    if let Some(sku) = skyward_sys::prop("ro.boot.hardware.sku").filter(|s| !s.trim().is_empty()) {
+        let named = root.join(format!("skyward/device-{}.toml", sku.trim()));
+        if named.exists() {
+            return named;
+        }
+    }
+    root.join(ramdisk::CONFIG)
+}
+
 fn recovery() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let run = || -> Result<()> {
@@ -804,7 +898,7 @@ fn recovery() -> Result<()> {
         if !request.work.lasts() {
             bcb::clear(&misc)?;
         }
-        let cfg = DeviceConfig::load(Path::new("/").join(ramdisk::CONFIG))?;
+        let cfg = DeviceConfig::load(&configuration())?;
         skyward_sys::kmsg(&format!(
             "{} {} recovery up, misc command {:?} args {:?}, asking for {:?}",
             cfg.device.codename,
@@ -863,7 +957,19 @@ fn recovery() -> Result<()> {
                 programs.extend(prepare(&cfg, booted_slot()?)?);
             }
             let root = Path::new("/");
-            ui::run(&cfg, &programs, &root.join(ramdisk::FONT), &root.join(ramdisk::MONO), kept, request, Screen::Home, None)
+            // The decrypt page is where a phone with an encrypted data
+            // partition starts: it opens the partition as it shows, by itself
+            // where a screen lock is kept, and leaves for the home page once
+            // everything the recovery can open is open. A phone with none
+            // starts on the home page, as one asked to go elsewhere does.
+            let start = match skyward_crypto::data::keyed() {
+                Ok(true) => Screen::Decrypt,
+                _ => Screen::Home,
+            };
+            if start == Screen::Decrypt {
+                skyward_sys::kmsg("the data partition is encrypted, so the decrypt page starts")?;
+            }
+            ui::run(&cfg, &programs, &root.join(ramdisk::FONT), &root.join(ramdisk::MONO), kept, request, start, None)
         }
         #[cfg(not(target_os = "android"))]
         {
@@ -882,15 +988,19 @@ fn recovery() -> Result<()> {
 /// reason goes to the kernel log instead.
 #[cfg(target_os = "android")]
 fn prepare(cfg: &DeviceConfig, slot: skyward_vab::Slot) -> Result<Vec<skyward_config::Service>> {
+    let began = std::time::Instant::now();
     match skyward_vab::mount_partitions(slot) {
         Ok(mounts) => {
+            timing::cost("the slot's partitions are mapped and mounted", began.elapsed().as_millis());
             for d in &mounts.damaged {
                 skyward_sys::kmsg(&format!("super: {d}"))?;
             }
             for m in &mounts.partitions {
                 skyward_sys::kmsg(&format!("mounted {} on {} ({})", m.partition, m.mount_point.display(), m.filesystem))?;
             }
+            let asked = std::time::Instant::now();
             let found = secure::libraries().and_then(|libraries| keys::found(slot, libraries.as_deref()));
+            timing::cost("what the phone's partitions say of its keys is made out", asked.elapsed().as_millis());
             let steps = found.as_ref().ok().and_then(|found| found.steps.as_deref().ok());
             let programs = steps.map(keys::programs).unwrap_or_default();
             // Without them the screen still shows and the keys still work,
@@ -898,6 +1008,14 @@ fn prepare(cfg: &DeviceConfig, slot: skyward_vab::Slot) -> Result<Vec<skyward_co
             if let Err(e) = bring_up(cfg, slot, found) {
                 skyward_sys::kmsg(&format!("devices not brought up: {e:#}"))?;
             }
+            timing::cost("everything is brought up", began.elapsed().as_millis());
+            // The unencrypted partition carries the log, and only after
+            // bring_up has mounted it: the device configuration names it under
+            // [partitions] mounted, and bring_up is what carries that out. This
+            // is asked once here, after that, because asking before it is
+            // mounted leaves the log unwritten for the whole run.
+            skyward_sys::keep_log_on_persist();
+            keep_stderr();
             Ok(programs)
         }
         Err(e) => {
@@ -1057,4 +1175,28 @@ fn modules(source: &str) -> Result<()> {
         println!("  {m}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::starts_as_recovery;
+    use std::ffi::{OsStr, OsString};
+
+    fn os(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn recovery_runs_as_service_only_for_init_invocations() {
+        assert!(starts_as_recovery(OsStr::new("recovery"), &os(&[])));
+        assert!(starts_as_recovery(OsStr::new("recovery"), &os(&["--wipe_data_skip_preinstall"])));
+        assert!(!starts_as_recovery(OsStr::new("recovery"), &os(&["weaver"])));
+        assert!(!starts_as_recovery(OsStr::new("recovery"), &os(&["info", "--config", "/skyward/device.toml"])));
+        assert!(!starts_as_recovery(OsStr::new("recovery"), &os(&["--help"])));
+        assert!(!starts_as_recovery(OsStr::new("recovery"), &os(&["-h"])));
+        assert!(!starts_as_recovery(OsStr::new("recovery"), &os(&["--version"])));
+        assert!(!starts_as_recovery(OsStr::new("recovery"), &os(&["-V"])));
+        assert!(!starts_as_recovery(OsStr::new("skyward"), &os(&[])));
+        assert!(!starts_as_recovery(OsStr::new("7za"), &os(&[])));
+    }
 }

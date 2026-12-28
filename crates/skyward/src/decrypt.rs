@@ -5,6 +5,7 @@
 use anyhow::{Context, Result};
 use skyward_binder::driver::Binder;
 use skyward_crypto::data::{self, Closed, Opening};
+use skyward_crypto::user::Protector;
 use skyward_crypto::keymint::KeyMint;
 use skyward_crypto::refused::Refused;
 use skyward_sys::worker::Worker;
@@ -18,7 +19,7 @@ pub enum Job {
     Open,
     /// Open the own files of `user` with what they entered at their screen
     /// lock; `closed` are the users whose own files are still closed.
-    Unlock { closed: Vec<Closed>, user: u32, credential: Vec<u8> },
+    Unlock { closed: Vec<Closed>, user: u32, credential: Vec<u8>, read: Option<Protector> },
 }
 
 /// How a job ended: what it opened, or why it did not.
@@ -51,7 +52,9 @@ impl Decryptor {
         let worker = Worker::start("decrypt", move |tell| {
             tell.tell(match job {
                 Job::Open => Ended::Opened(with_data_keys(data::open_without_credential)),
-                Job::Unlock { closed, user, credential } => Ended::Unlocked { user, still: unlock(&closed, user, &credential) },
+                Job::Unlock { closed, user, credential, read } => {
+                    Ended::Unlocked { user, still: unlock(&closed, user, &credential, read.as_ref()) }
+                }
             });
         })?;
         Ok(Decryptor { worker })
@@ -72,11 +75,11 @@ impl Decryptor {
 /// their screen lock, with the phone's key service reached afresh for it;
 /// give the users of `closed` whose own files are still closed, or why
 /// those of `user` did not open.
-fn unlock(closed: &[Closed], user: u32, credential: &[u8]) -> Result<Vec<Closed>, NotOpened> {
+fn unlock(closed: &[Closed], user: u32, credential: &[u8], read: Option<&Protector>) -> Result<Vec<Closed>, NotOpened> {
     let done = (|| {
         let binder = Binder::open()?;
         let service = KeyMint::open(&binder)?;
-        data::unlock(&service, closed, user, credential)
+        data::unlock_with(&service, closed, user, credential, read)
     })();
     done.map_err(|e| match Refused::told_by(&e) {
         Some(how) => NotOpened::Refused { how, at: boottime_ms() },

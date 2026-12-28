@@ -73,9 +73,14 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::Mount => mount(cx),
         Screen::Install => install(cx),
         Screen::Choose(place) => choose(cx, place),
+        Screen::Modules => modules(cx),
+        Screen::DataApps => data_apps(cx),
+        Screen::DataAppInfo => data_app_info(cx),
+        Screen::ModuleInfo => module_info(cx),
         Screen::Installing => installing(cx),
         Screen::About => about(cx),
         Screen::Specs => specs(cx),
+        Screen::Charge => charge(cx),
         Screen::ScreenOff => screen_off(cx),
         Screen::Search => search(cx),
         Screen::Backup => backup(cx),
@@ -155,6 +160,8 @@ pub fn confirm_label(which: Confirm, s: &State) -> (&'static str, bool) {
         Confirm::SwitchSystem => (confirm::SWITCH_AND_REBOOT, false),
         Confirm::RemoveSystem => (confirm::REMOVE, true),
         Confirm::InstallSystem => (confirm::INSTALL, false),
+        Confirm::KeepLock => (confirm::KEEP_LOCK, true),
+        Confirm::DataAppRemove => (confirm::DELETE, true),
     };
     (s.lang.pick(label), danger)
 }
@@ -306,7 +313,7 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
         out.extend(hits(&first.rows, &opens));
         y = first.bottom + t.m.card_gap;
     }
-    let tool_screens = [Screen::Install, Screen::Backup, Screen::Restore, Screen::Mount, Screen::Decrypt];
+    let tool_screens = [Screen::Install, Screen::Backup, Screen::Restore, Screen::Mount, Screen::Decrypt, Screen::DataApps];
     let tools_active = active.and_then(|a| tool_screens.iter().position(|&s| s == a));
     let tools = widgets::list_active(&mut c, t, f, y, &[
         Row::new(l.pick(texts::page::INSTALL)).icon(GREEN, Icon::Install),
@@ -314,6 +321,7 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
         Row::new(l.pick(texts::page::RESTORE)).icon(PURPLE, Icon::Restore),
         Row::new(l.pick(texts::page::MOUNT)).icon(SLATE, Icon::Mount),
         Row::new(l.pick(texts::page::DECRYPT)).icon(BLUE, Icon::Lock).trail(Trail::Value(fmt::data(l, &cx.state.data))),
+        Row::new(l.pick(texts::dataapps::TITLE)).icon(GREEN, Icon::Install),
     ], tools_active);
     out.extend(hits(&tools.rows, &tool_screens.map(Action::Open)));
     y = tools.bottom + t.m.card_gap;
@@ -397,6 +405,19 @@ pub fn settings(cx: &Ctx) -> Frame {
     let adb = widgets::list(&mut c, t, f, y + t.m.card_gap, &[Row::new(l.pick(texts::settings::ADB)).icon(GREEN, Icon::Terminal).trail(Trail::Switch(s.adb))]);
     out.extend(hits(&adb.rows, &[Action::Toggle(Switch::Adb)]));
     y = widgets::footnote(&mut c, t, f, adb.bottom, l.pick(texts::settings::ADB_NOTE));
+    // Keeping the screen lock is turned on at the decrypt page, where what it
+    // puts at risk is said before it is turned on; it is turned off here too,
+    // so that it can be stopped without going back into that page.
+    y = widgets::section(&mut c, t, f, y, l.pick(texts::settings::DECRYPT_SECION));
+    let keeping = widgets::list(
+        &mut c,
+        t,
+        f,
+        y,
+        &[Row::new(l.pick(texts::settings::REMEMBER_LOCK)).icon(if s.remember_lock { BLUE } else { SLATE }, Icon::Lock).trail(Trail::Switch(s.remember_lock))],
+    );
+    out.extend(hits(&keeping.rows, &[Action::Toggle(Switch::RememberLock)]));
+    y = widgets::footnote(&mut c, t, f, keeping.bottom, l.pick(texts::settings::REMEMBER_LOCK_NOTE));
     y = widgets::section(&mut c, t, f, y, l.pick(texts::settings::DEBUGGING));
     let debug = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::page::TERMINAL)).icon(SLATE, Icon::Terminal)]);
     out.extend(hits(&debug.rows, &[Action::Open(Screen::Terminal)]));
@@ -432,6 +453,64 @@ fn skyward_value(cx: &Ctx) -> Option<&'static str> {
 
 /// How long the screen stays on with nothing touched, opened from the
 /// settings.
+/// What the charger gives, and how fast the phone is let to charge.
+pub fn charge(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let top = t.m.content_top;
+    let ch = s.charging.as_ref();
+    let b = cx.info.battery.as_ref();
+
+    let now = match ch.and_then(|c| c.now) {
+        Some(tenths) => format!("{}.{} W", tenths / 10, tenths % 10),
+        None if b.is_some_and(|b| b.charging()) => "读取中".to_string(),
+        None => "未接充电器".to_string(),
+    };
+    let most = match ch.and_then(|c| c.most) {
+        Some(tenths) => format!("{}.{} W", tenths / 10, tenths % 10),
+        None => "—".to_string(),
+    };
+    let y = widgets::section_first(&mut c, t, f, top, "现在");
+    let rows = [Row::new(&now).icon(BLUE, Icon::Battery).trail(Trail::Value(&most))];
+    let list = widgets::list(&mut c, t, f, y, &rows);
+    let mut y = list.bottom;
+
+    let steps: [(crate::app::ChargeMode, &str, &str); 3] = [
+        (crate::app::ChargeMode::Plain, "默认", "不启动充电服务，内核把电流限在 5W+。"),
+        (crate::app::ChargeMode::Fast, "快充", "启动小米充电服务，内核被告知电池通过认证，10W+。"),
+        (crate::app::ChargeMode::Fastest, "超快充", "再启动小米认证进程，充电器校验后可升到 PPS 档，40W+。"),
+    ];
+    y = widgets::section(&mut c, t, f, y + t.m.card_gap, "充电档位");
+    let mode_rows: Vec<Row> = steps
+        .iter()
+        .map(|(mode, name, detail)| Row::new(*name).subtitle(*detail).trail(Trail::Check(s.charge_mode == *mode)))
+        .collect();
+    let modes = widgets::list(&mut c, t, f, y, &mode_rows);
+    for (i, (mode, _, _)) in steps.iter().enumerate() {
+        out.push(Hit { rect: modes.rows[i], action: Action::Toggle(super::app::Switch::ChargeStep(*mode)) });
+    }
+    y = modes.bottom;
+    y = widgets::footnote(&mut c, t, f, y + t.m.dp(8.0), "档位在下次开机时生效：它决定 recovery 启动哪些小米服务，而这些服务只在启动时决定一次。");
+
+    let mut charger: Vec<(&str, String)> = Vec::new();
+    if let Some(protocol) = ch.and_then(|c| c.protocol.as_ref()) {
+        charger.push(("协议", protocol.clone()));
+    }
+    if let Some(rated) = ch.and_then(|c| c.rated) {
+        charger.push(("充电器标称", format!("{rated} W")));
+    }
+    if let Some(uv) = ch.and_then(|c| c.volts) {
+        charger.push(("输入电压", fmt::volts(uv)));
+    }
+    if !charger.is_empty() {
+        y = widgets::section(&mut c, t, f, y + t.m.card_gap, "充电器");
+        y = widgets::info_card(&mut c, t, f, y, &charger);
+    }
+    y = widgets::footnote(&mut c, t, f, y + t.m.dp(10.0), "档位只决定 recovery 启动哪些小米服务；能到多少功率仍由充电器与内核协商，并不保证达到某个数值。");
+    Frame::new(t, fit(c, t, y), out, "充电设置", top)
+}
+
 pub fn screen_off(cx: &Ctx) -> Frame {
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
     let mut c = page(cx);
@@ -450,6 +529,163 @@ pub fn screen_off(cx: &Ctx) -> Frame {
 /// Mount manager: the slot's partitions, each with a switch to mount it
 /// read-only or unmount it; one that programs are using says which, and
 /// stays.
+/// The apps the owner installed in the data partition: each by its name, with
+/// its package under it and what taking it off does.
+pub fn data_apps(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let top = t.m.content_top;
+    let y = widgets::section_first(&mut c, t, f, top, l.pick(texts::dataapps::TITLE));
+    let bottom = match &s.apps {
+        // Nothing is listed until the apps are read, and the reading waits on
+        // the data partition: the page says which of the two it is waiting for.
+        None => {
+            let y = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::dataapps::WAITING)).trail(Trail::None)]).bottom;
+            match s.data.storage_open() {
+                true => y,
+                false => widgets::footnote(&mut c, t, f, y, l.pick(texts::decrypt::NEEDED)),
+            }
+        }
+        Some(Err(why)) => {
+            let y = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::dataapps::UNREADABLE)).trail(Trail::None)]).bottom;
+            widgets::footnote(&mut c, t, f, y, why)
+        }
+        Some(Ok(apps)) if apps.is_empty() => {
+            widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::dataapps::NONE)).trail(Trail::None)]).bottom
+        }
+        Some(Ok(apps)) => {
+            let subs: Vec<String> = apps
+                .iter()
+                .map(|a| match a.size {
+                    0 => a.package.clone(),
+                    n => format!("{} · {}", a.package, fmt::bytes(n)),
+                })
+                .collect();
+            let rows: Vec<Row> = apps
+                .iter()
+                .zip(&subs)
+                .map(|(a, sub)| Row::new(&a.label).subtitle(sub).trail(Trail::Arrow))
+                .collect();
+            let list = widgets::list(&mut c, t, f, y, &rows);
+            out.extend(list.rows.iter().enumerate().map(|(i, &rect)| Hit { rect, action: Action::DataAppOpen(i) }));
+            list.bottom
+        }
+    };
+    Frame::new(t, fit(c, t, bottom), out, l.pick(texts::dataapps::TITLE), top)
+}
+
+/// One app: what it holds, and the swipe that takes it off. A short page,
+/// so the confirm sits under the app it names instead of at the far end of
+/// the long list.
+pub fn data_app_info(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = page(cx);
+    let top = t.m.content_top;
+    let at = s.app_at.unwrap_or(0);
+    let picked = s.apps.as_ref().and_then(|rows| rows.as_ref().ok()).and_then(|apps| apps.get(at));
+    let Some(a) = picked else {
+        return Frame::new(t, c, Vec::new(), l.pick(texts::dataapps::TITLE), top);
+    };
+    let facts: Vec<(&str, String)> = vec![
+        ("包名", a.package.clone()),
+        ("名称", a.label.clone()),
+        ("位置", a.dir.clone()),
+        ("占用", fmt::bytes(a.size)),
+    ];
+    let mut y = widgets::info_card(&mut c, t, f, top, &facts);
+    let row = widgets::list(&mut c, t, f, y + t.m.card_gap, &[
+        Row::new(l.pick(texts::dataapps::UNINSTALL)).icon(RED, Icon::Wipe).tint(t.pal.danger).trail(Trail::None),
+    ]);
+    let mut out = hits(&row.rows, &[Action::DataAppRemove(at)]);
+    y = row.bottom;
+    if s.asking_app.as_deref() == Some(a.package.as_str()) {
+        let asked = texts::dataapps::ask(l, &a.label);
+        y = widgets::footnote(&mut c, t, f, y, &asked);
+        let (label, danger) = confirm_label(Confirm::DataAppRemove, s);
+        let track = widgets::confirm(&mut c, t, f, y + t.m.dp(20.0), label, danger, s.confirm);
+        out.push(Hit { rect: track, action: Action::Confirm(Confirm::DataAppRemove) });
+        y = track.y + track.h;
+    }
+    Frame::new(t, fit(c, t, y), out, l.pick(texts::dataapps::TITLE), top)
+}
+
+/// The modules the phone's own system loads, each opening what can be done
+/// with it.
+pub fn modules(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let top = t.m.content_top;
+    let y = widgets::section_first(&mut c, t, f, top, l.pick(texts::modules::MODULES));
+    let bottom = match &s.modules {
+        None => widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::common::WAITING)).trail(Trail::None)]).bottom,
+        Some(Err(why)) => {
+            let y = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::modules::UNREADABLE)).trail(Trail::None)]).bottom;
+            widgets::footnote(&mut c, t, f, y, why)
+        }
+        Some(Ok(rows)) if rows.is_empty() => {
+            widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::modules::NONE)).trail(Trail::None)]).bottom
+        }
+        Some(Ok(rows)) => {
+            let shown: Vec<Row> = rows
+                .iter()
+                .map(|m| {
+                    let row = Row::new(&m.name).trail(Trail::Text(l.pick(match m.enabled {
+                        true => texts::modules::ENABLED,
+                        false => texts::modules::DISABLED,
+                    })));
+                    match m.note.is_empty() {
+                        true => row,
+                        false => row.subtitle(&m.note),
+                    }
+                })
+                .collect();
+            let list = widgets::list(&mut c, t, f, y, &shown);
+            out.extend(list.rows.iter().enumerate().map(|(i, &rect)| Hit { rect, action: Action::ModuleOpen(i) }));
+            list.bottom
+        }
+    };
+    Frame::new(t, fit(c, t, bottom), out, l.pick(texts::modules::MODULES), top)
+}
+
+/// One module: what it says of itself, the switch that turns it on or off, and
+/// the mark that has it go at the next start.
+pub fn module_info(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let top = t.m.content_top;
+    let at = s.module.unwrap_or(0);
+    let Some(m) = s.modules.as_ref().and_then(|rows| rows.as_ref().ok()).and_then(|rows| rows.get(at)) else {
+        return Frame::new(t, fit(c, t, top), out, l.pick(texts::modules::MODULES), top);
+    };
+    let mut facts = vec![(l.pick(texts::page::ABOUT), m.id.clone())];
+    if !m.note.is_empty() {
+        facts.push((l.pick(texts::modules::ABOUT), m.note.clone()));
+    }
+    let mut y = widgets::info_card(&mut c, t, f, top, &facts);
+    if !m.about.is_empty() {
+        y = widgets::footnote(&mut c, t, f, y, &m.about);
+    }
+    let rows = [
+        Row::new(l.pick(match m.enabled {
+            true => texts::modules::ENABLED,
+            false => texts::modules::DISABLED,
+        }))
+        .trail(Trail::Switch(m.enabled)),
+        Row::new(l.pick(match m.removing {
+            true => texts::modules::REMOVE_MARKED,
+            false => texts::modules::REMOVE,
+        }))
+        .trail(Trail::Switch(m.removing)),
+    ];
+    let list = widgets::list(&mut c, t, f, y + t.m.card_gap, &rows);
+    out.extend(hits(&list.rows, &[Action::ModuleToggle(at), Action::ModuleRemove(at)]));
+    let y = widgets::footnote(&mut c, t, f, list.bottom, l.pick(texts::modules::REMOVE_NOTE));
+    Frame::new(t, fit(c, t, y), out, l.pick(texts::modules::MODULES), top)
+}
+
 pub fn mount(cx: &Ctx) -> Frame {
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
     let mut c = long_page(cx);
@@ -689,10 +925,44 @@ pub fn decrypt(cx: &Ctx) -> Frame {
             c,
             Icon::Lock,
             l.pick(texts::decrypt::DATA_PARTITION),
-            Some(l.pick(texts::decrypt::READING_LOCK)),
+            // A lock kept is being handed on by itself: the page says so
+            // rather than that the screen lock is being read, which is what
+            // it says before anything is known.
+            Some(if cx.state.remember_lock {
+                l.pick(texts::decrypt::KEPT_LOCK_IN_USE)
+            } else {
+                l.pick(texts::decrypt::READING_LOCK)
+            }),
             None,
         ),
-        Data::Open => data_status(cx, c, Icon::Folder, l.pick(texts::decrypt::DECRYPTED), Some(l.pick(texts::decrypt::SEE_FILES)), None),
+        Data::Open => {
+            // The switch is here too, and a lock is dropped from here: once one
+            // is kept the decrypt page opens straight into the menu, so this is
+            // where it is come back to in order to stop keeping it.
+            let mut frame = data_status(
+                cx,
+                c,
+                Icon::Folder,
+                l.pick(texts::decrypt::DECRYPTED),
+                Some(l.pick(texts::decrypt::SEE_FILES)),
+                None,
+            );
+            let (t, m) = (cx.t, &cx.t.m);
+            let y = m.dp(150.0) + m.dp(98.0) + m.dp(52.0) + m.dp(24.0);
+            let said = match cx.state.remember_lock {
+                true => l.pick(texts::decrypt::LOCK_KEPT),
+                false => l.pick(texts::decrypt::LOCK_NOT_KEPT),
+            };
+            let row = widgets::list(
+                &mut frame.canvas,
+                t,
+                cx.f,
+                y,
+                &[Row::new(said).icon(if cx.state.remember_lock { BLUE } else { SLATE }, Icon::Lock).trail(Trail::Switch(cx.state.remember_lock))],
+            );
+            frame.hits.extend(hits(&row.rows, &[Action::Toggle(Switch::RememberLock)]));
+            frame
+        }
         Data::Failed(why) => data_status(cx, c, Icon::Lock, l.pick(texts::decrypt::FAILED), None, Some(why)),
         Data::Erased => data_status(cx, c, Icon::Wipe, l.pick(texts::data::ERASED), Some(l.pick(texts::decrypt::MADE_ANEW)), None),
     }
@@ -806,6 +1076,35 @@ fn code(cx: &Ctx, mut c: Canvas, user: u32, keys: Keys, checking: bool) -> Frame
     // own showing of what has been drawn.
     if keys != Keys::Pattern {
         widgets::code_dots(&mut c, t, x, bottom - m.dp(92.0), s.code.chars().count());
+    }
+    // Above the control that types: the switch that has what is typed here
+    // kept, so this page opens the data partition by itself at the next
+    // starts; and, while it is being turned on, what that puts at risk and
+    // the slide that agrees to it. All of it sits clear of the keyboard, and
+    // is laid out upwards from it so that a long note does not run into it.
+    let switch_row = Row::new(l.pick(texts::decrypt::REMEMBER_LOCK)).trail(Trail::Switch(s.remember_lock));
+    // The dots sit at `bottom - 92 dp`, and the switch goes above them; the
+    // note and the slide go above the switch, laid out upwards so that a long
+    // note runs towards the title rather than into the keys.
+    let below = bottom - m.dp(92.0) - t.m.dp(20.0);
+    let kept = widgets::list(&mut c, t, f, below - t.m.row_h, &[switch_row]);
+    out.extend(hits(&kept.rows, &[Action::Toggle(Switch::RememberLock)]));
+    let above = below - t.m.row_h;
+    if s.asking_remember || s.remember_lock {
+        // Laid out on a scratch canvas to learn how tall the note is, then
+        // drawn where it fits above the switch.
+        let said = l.pick(texts::decrypt::REMEMBER_LOCK_NOTE);
+        let mut probe = Canvas::new(m.w, m.h);
+        let end = widgets::footnote(&mut probe, t, f, 0.0, said);
+        let tall = end - 0.0;
+        let slide = if s.asking_remember { t.m.dp(56.0) + t.m.dp(12.0) } else { 0.0 };
+        let top = above - t.m.dp(10.0) - tall - slide;
+        let drawn = widgets::footnote(&mut c, t, f, top, said);
+        if s.asking_remember {
+            let (label, danger) = confirm_label(Confirm::KeepLock, s);
+            let track = widgets::confirm(&mut c, t, f, drawn + t.m.dp(12.0), label, danger, s.confirm);
+            out.push(Hit { rect: track, action: Action::Confirm(Confirm::KeepLock) });
+        }
     }
     let skip_cy = bottom - m.dp(34.0);
     c.text_center(&f.heading, l.pick(texts::decrypt::NOT_NOW), x, skip_cy, m.row_title_px, t.pal.accent);
@@ -2309,6 +2608,9 @@ pub fn advanced(cx: &Ctx) -> Frame {
     let top = t.m.content_top;
     let tools = widgets::list(&mut c, t, f, top, &[
         Row::new(l.pick(texts::page::FILES)).icon(BLUE, Icon::Folder),
+        Row::new(l.pick(texts::page::MODULES)).icon(BLUE, Icon::Layers),
+        Row::new(l.pick(texts::dataapps::TITLE)).icon(GREEN, Icon::Install),
+        Row::new("充电设置").icon(GREEN, Icon::Battery),
         Row::new(l.pick(texts::page::TERMINAL)).icon(SLATE, Icon::Terminal),
         Row::new(l.pick(texts::page::RELABEL)).icon(PURPLE, Icon::Shield),
         Row::new(l.pick(texts::page::FILESYSTEMS)).icon(RED, Icon::Mount),
@@ -2317,6 +2619,9 @@ pub fn advanced(cx: &Ctx) -> Frame {
     ]);
     let out = hits(&tools.rows, &[
         Action::Open(Screen::Files),
+        Action::Open(Screen::Modules),
+        Action::Open(Screen::DataApps),
+        Action::Open(Screen::Charge),
         Action::Open(Screen::Terminal),
         Action::Open(Screen::Relabel),
         Action::Open(Screen::Filesystems),
@@ -2984,6 +3289,21 @@ pub fn wlan(cx: &Ctx) -> Frame {
             }
         }
     }
+    // How the WLAN behaves at the next start: whether it comes up by itself,
+    // and whether a network joined is kept.
+    y = widgets::section(&mut c, t, f, y + t.m.card_gap, l.pick(texts::wlan::STARTUP));
+    let startup = widgets::list(
+        &mut c,
+        t,
+        f,
+        y,
+        &[
+            Row::new(l.pick(texts::wlan::AUTO_JOIN)).trail(Trail::Switch(s.wlan_auto)),
+            Row::new(l.pick(texts::wlan::KEEP_PASSWORD)).trail(Trail::Switch(s.wlan_keep)),
+        ],
+    );
+    out.extend(hits(&startup.rows, &[Action::Toggle(Switch::WlanAuto), Action::Toggle(Switch::WlanKeep)]));
+    y = widgets::footnote(&mut c, t, f, startup.bottom, l.pick(texts::wlan::STARTUP_NOTE));
     Frame::new(t, fit(c, t, y), out, l.pick(texts::page::WLAN), top)
 }
 
@@ -3711,8 +4031,9 @@ pub fn logs(cx: &Ctx) -> Frame {
     let places = widgets::list(&mut c, t, f, y, &[
         Row::new(l.pick(texts::logs::TEMPORARY)).subtitle(l.pick(texts::logs::TEMPORARY_NOTE)).trail(Trail::Check(s.logs_to == 0)),
         Row::new(place_name(l, Place::Storage)).subtitle(storage).trail(Trail::Check(s.logs_to == 1)),
+        Row::new(l.pick(texts::logs::PERSIST)).subtitle(l.pick(texts::logs::PERSIST_NOTE)).trail(Trail::Check(s.logs_to == 2)),
     ]);
-    out.extend(hits(&places.rows, &[Action::LogsTo(0), Action::LogsTo(1)]));
+    out.extend(hits(&places.rows, &[Action::LogsTo(0), Action::LogsTo(1), Action::LogsTo(2)]));
     let y = widgets::footnote(&mut c, t, f, places.bottom, l.pick(texts::logs::NOTE));
     let export = widgets::button(&mut c, t, f, y + t.m.dp(24.0), l.pick(texts::logs::EXPORT));
     out.push(Hit { rect: export, action: Action::ExportLogs });

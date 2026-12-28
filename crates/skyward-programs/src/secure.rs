@@ -25,6 +25,14 @@ const BOOT: (&str, &str) = ("android.hardware.boot", "IBootControl");
 /// secure element.
 const WEAVER: &str = "android.hardware.weaver.IWeaver/default";
 
+/// Xiaomi's charging service, which passes the battery's check on so the
+/// kernel lifts its current ceiling.
+const CHARGING: &str = "vendor.xiaomi.hardware.micharge.IMiCharge/default";
+/// Xiaomi's secret keeper, which has the charger verified so the protocol
+/// may rise to the adjustable one.
+const SECRET: &str = "batterysecret";
+const VENDOR_PROGRAMS: &str = "/vendor/bin";
+
 /// The service of one secure element, by its package and its interface,
 /// and what the ones built into the phone are named after, as opposed to
 /// the SIM cards'.
@@ -167,7 +175,7 @@ enum Ready {
 /// what the weaver reaches its secure element through, serving Android's
 /// secure element service where that is what it goes through, and the
 /// weaver; and start the boot control.
-pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
+pub fn steps(phone: &Phone, charging: bool, verifying: bool) -> Result<Vec<Step>> {
     let mut out = Vec::new();
     let start = |out: &mut Vec<Step>, started: Started| out.push(Step::Start(Box::new(started)));
     if let Some(listeners) = named(phone, LISTENERS)? {
@@ -210,6 +218,49 @@ pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
     let program = behind(phone, "the boot control", &boot, |file| file.starts_with(BOOT.0))?;
     let registers = besides(phone, program, &boot, alone);
     start(&mut out, started(phone, program, ready(boot, boot_kind), registers));
+
+    // The charging services. Xiaomi puts the charging service behind a
+    // service the phone describes, so its arguments are read from the
+    // phone's own init script, as the other services above are. The secret
+    // keeper is started by name, or by its path when the scripts do not name
+    // it; both are root and keep no other service ready.
+    if charging
+        && described(phone, Kind::Aidl, CHARGING).is_some()
+        && let Ok(program) = behind(phone, "the charging service", CHARGING, |file| file.contains("micharge"))
+    {
+        let registers = besides(phone, program, CHARGING, alone);
+        start(&mut out, started(phone, program, Ready::Service(CHARGING.into()), registers));
+    }
+    if verifying {
+        let secret = if let Ok(Some(program)) = named(phone, SECRET) {
+            started(phone, program, Ready::Nothing, Vec::new())
+        } else {
+            let path = format!("{VENDOR_PROGRAMS}/{SECRET}");
+            if !Path::new(&path).is_file() {
+                return Ok(out);
+            }
+            Started {
+                service: Service {
+                    path: path.clone(),
+                    args: Vec::new(),
+                    libraries: VENDOR_LIBRARIES.iter().map(|s| s.to_string()).collect(),
+                    oneshot: false,
+                    ready_property: None,
+                    ready_service: None,
+                    registers: Vec::new(),
+                    ready_hardware_service: None,
+                    when: None,
+                    user: None,
+                    groups: Vec::new(),
+                    capabilities: Vec::new(),
+                },
+                sockets: Vec::new(),
+                environment: Vec::new(),
+                anew: false,
+            }
+        };
+        start(&mut out, secret);
+    }
     Ok(out)
 }
 

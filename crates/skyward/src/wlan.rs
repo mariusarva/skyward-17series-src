@@ -77,6 +77,10 @@ pub enum Command {
     /// before among them.
     Join { ssid: Vec<u8>, name: String, security: Security, password: String, hidden: bool },
     Leave,
+    /// The address set is taken as it is, without asking DHCP.
+    Static(skyward_ui::settings::Static),
+    /// Ask DHCP for an address again, forgetting the address set.
+    Dhcp,
 }
 
 /// What comes to the thread: a command, how asking for an address went,
@@ -140,6 +144,7 @@ impl Worker {
         let worker = worker::Worker::start("wlan", move |tell| {
             let mut s = Station {
                 cfg,
+                static_ip: None,
                 modules,
                 libraries,
                 servers,
@@ -240,6 +245,8 @@ impl Held {
 
 struct Station {
     cfg: Config,
+    /// The address set taken as it is; with one, no address is asked for.
+    static_ip: Option<skyward_ui::settings::Static>,
     modules: Vec<PathBuf>,
     libraries: Option<PathBuf>,
     servers: Servers,
@@ -333,6 +340,23 @@ impl Station {
                     }
                 };
                 self.state.joined = Some(joined);
+            }
+            // Manual addressing: the set is kept and taken at once, and the
+            // address DHCP was asked for before the switch is no longer
+            // wanted.
+            Command::Static(st) => {
+                self.unaddress();
+                let _ = skyward_sys::kmsg(&format!("the address {} is taken as set by hand", st.address));
+                self.static_ip = Some(st);
+                self.settle_static();
+            }
+            Command::Dhcp => {
+                self.static_ip = None;
+                self.unaddress();
+                if let Some(j) = &mut self.state.joined {
+                    j.stage = Stage::Addressing;
+                    self.ask_address();
+                }
             }
             Command::Leave => {
                 self.unaddress();
@@ -478,7 +502,13 @@ impl Station {
                 if let Some(with) = self.trying.take() {
                     self.tell.tell(Report::Joined(with));
                 }
-                self.ask_address()
+                // A set given by hand is what the network takes; DHCP is asked
+                // only where there is none.
+                if self.static_ip.is_some() {
+                    self.settle_static();
+                } else {
+                    self.ask_address();
+                }
             }
             Next::Unaddress => self.unaddress(),
             Next::Forget => {
@@ -490,6 +520,59 @@ impl Station {
                 }
             }
         }
+    }
+
+    /// The address set by hand takes effect: it is given to the interface,
+    /// the default route with it, and the page is told the network is
+    /// connected. A set the kernel refuses is said, and DHCP is asked for
+    /// instead — one that cannot be given every ten seconds would be worse
+    /// than none.
+    fn settle_static(&mut self) {
+        let Some(st) = self.static_ip.clone() else { return };
+        let Some(mac) = self.running.as_ref().map(|r| r.mac) else { return };
+        let Some(ssid) = self.state.joined.as_ref().map(|j| j.ssid.clone()) else { return };
+        let (signal, frequency) = self
+            .state
+            .networks
+            .iter()
+            .find(|n| n.ssid == ssid)
+            .map_or((0, 0), |n| (n.signal, n.frequency));
+        if let Err(e) = skyward_net::iface::configure(&self.cfg.interface, st.address, st.mask, Some(st.gateway)) {
+            // The kernel refuses this set -- most often a gateway on another
+            // network -- so it is said, and an address is asked for over DHCP
+            // rather than retrying a set that cannot be taken.
+            let _ = skyward_sys::kmsg(&format!(
+                "the address set by hand did not go: {e:#}; an address is asked for over DHCP instead"
+            ));
+            self.static_ip = None;
+            if let Some(j) = &mut self.state.joined {
+                j.stage = Stage::Addressing;
+            }
+            self.ask_address();
+            return;
+        }
+        *self.servers.lock().expect("the DNS servers are not held by a thread that panicked") = st.dns.clone();
+        if let Some(j) = &mut self.state.joined {
+            j.stage = Stage::Connected(Link {
+                address: st.address,
+                mask: st.mask,
+                router: Some(st.gateway),
+                dns: st.dns.clone(),
+                signal,
+                frequency,
+                speed: None,
+                generation: None,
+                mac: mac.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":"),
+                reach: None,
+            });
+        } else {
+            return;
+        }
+        let _ = skyward_sys::kmsg(&format!(
+            "{} has {} ({}) as its own address, through {}, as set by hand",
+            self.cfg.interface, st.address, st.mask, st.gateway
+        ));
+        self.probe(st.dns.clone());
     }
 
     /// Ask the network for an address, on a thread of its own.

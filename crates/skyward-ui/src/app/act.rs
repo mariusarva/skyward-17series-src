@@ -50,6 +50,20 @@ impl App {
             // The switch moves at once; the runtime then tells how the WLAN
             // came up, or went off. How it was turned is kept between
             // starts.
+            // A charge step is chosen, not turned on and off: it asks the
+            // runtime to start the recovery again so the services it settles
+            // are started under the new step.
+            Action::Toggle(Switch::ChargeStep(mode)) => {
+                if self.state.charge_mode != mode {
+                    self.state.charge_mode = mode;
+                    self.refresh();
+                    return vec![Effect::ChargeStep(mode)];
+                }
+            }
+            Action::Toggle(Switch::ThermalGuard) => {
+                self.state.thermal_guard = !self.state.thermal_guard;
+                self.refresh();
+            }
             Action::Toggle(Switch::Wlan) => {
                 let w = self.state.wlan.as_mut().expect("the WLAN switch shows on a phone whose WLAN is brought up");
                 let on = matches!(w.power, Power::Off | Power::Failed(_));
@@ -71,10 +85,32 @@ impl App {
                 self.refresh();
             }
             Action::Toggle(switch) => {
+                // Keeping the screen lock is a risk taken on, and it is said
+                // every time it is turned on, not once: the switch is only
+                // turned on by the slide under it, and a tap while the risk
+                // is shown puts it away again.
+                if switch == Switch::RememberLock {
+                    if self.state.asking_remember {
+                        self.state.asking_remember = false;
+                        self.state.confirm = 0.0;
+                        self.refresh();
+                        return Vec::new();
+                    }
+                    if !self.state.remember_lock {
+                        self.state.asking_remember = true;
+                        self.state.confirm = 0.0;
+                        self.refresh();
+                        return Vec::new();
+                    }
+                    self.state.remember_lock = false;
+                    self.refresh();
+                    return vec![Effect::Remember(false)];
+                }
                 let on = match switch {
                     Switch::Vibrate => &mut self.state.vibrate,
                     Switch::FileTransfer => &mut self.state.file_transfer,
                     Switch::Adb => &mut self.state.adb,
+                    Switch::RememberLock => &mut self.state.remember_lock,
                     Switch::Compress => &mut self.state.compress,
                     Switch::Verify => &mut self.state.verify,
                     Switch::Signature => &mut self.state.check_signature,
@@ -82,7 +118,9 @@ impl App {
                     Switch::ShowPassword => &mut self.state.show_password,
                     Switch::KeepBackups => &mut self.state.keep_backups,
                     Switch::KeepSystems => &mut self.state.keep_systems,
-                    Switch::Wlan | Switch::SystemTimeZone => unreachable!("the switch is turned above"),
+                    Switch::WlanAuto => &mut self.state.wlan_auto,
+                    Switch::WlanKeep => &mut self.state.wlan_keep,
+                    Switch::ChargeStep(_) | Switch::ThermalGuard | Switch::Wlan | Switch::SystemTimeZone => unreachable!("the switch is handled above"),
                 };
                 *on = !*on;
                 let now_on = *on;
@@ -90,8 +128,53 @@ impl App {
                 match switch {
                     Switch::FileTransfer => return vec![Effect::FileTransfer(now_on)],
                     Switch::Adb => return vec![Effect::Adb(now_on)],
+                    Switch::WlanAuto => return vec![Effect::WlanAuto(now_on)],
+                    Switch::WlanKeep => return vec![Effect::WlanKeep(now_on)],
                     _ => {}
                 }
+            }
+            Action::ModuleOpen(i) => self.open_module(i),
+            Action::ModuleToggle(i) => {
+                if let Some(Ok(rows)) = &self.state.modules
+                    && let Some(m) = rows.get(i)
+                {
+                    return vec![Effect::ModuleSwitch(m.id.clone(), !m.enabled)];
+                }
+            }
+            Action::ModuleRemove(i) => {
+                if let Some(Ok(rows)) = &self.state.modules
+                    && let Some(m) = rows.get(i)
+                {
+                    return vec![Effect::ModuleRemove(m.id.clone(), !m.removing)];
+                }
+            }
+            // Taking an app off is not undone by anything the recovery can do,
+            // so it is asked about first, as deleting a file is.
+            // Open one app on its own page: the list is long, and a swipe to
+            // take one off belongs under the app it names, not at the very
+            // bottom of a list the user cannot see the end of.
+            Action::DataAppOpen(i) => {
+                if let Some(Ok(apps)) = &self.state.apps
+                    && let Some(a) = apps.get(i)
+                {
+                    self.state.asking_app = Some(a.package.clone());
+                }
+                self.state.app_at = Some(i);
+                self.state.confirm = 0.0;
+                self.refresh();
+                self.open(Screen::DataAppInfo);
+                return Vec::new();
+            }
+            Action::DataAppRemove(i) => {
+                // The app is remembered by its package, not by the place it
+                // was in: the list is read again after every change.
+                if let Some(Ok(apps)) = &self.state.apps
+                    && let Some(a) = apps.get(i)
+                {
+                    self.state.asking_app = Some(a.package.clone());
+                }
+                self.state.confirm = 0.0;
+                self.refresh();
             }
             Action::MountToggle(i) => {
                 if self.state.mount_failure.take().is_some() {
@@ -378,13 +461,13 @@ impl App {
                 self.refresh();
             }
             Action::ExportLogs => {
-                let (logs, storage) = (self.state.logs_chosen(), self.state.logs_to == 1);
+                let (logs, into) = (self.state.logs_chosen(), LogsTo::at(self.state.logs_to));
                 if logs.is_empty() {
                     self.say(l.pick(texts::toast::CHOOSE_LOGS), now);
-                } else if storage && !self.state.data.storage_open() {
+                } else if into == LogsTo::Storage && !self.state.data.storage_open() {
                     self.say(l.pick(DECRYPT_FIRST), now);
                 } else {
-                    return vec![Effect::ExportLogs { logs, storage }];
+                    return vec![Effect::ExportLogs { logs, into }];
                 }
             }
             Action::PickSlot(slot) => {
@@ -709,14 +792,18 @@ impl App {
                     self.state.code.pop();
                 }
             }
-        } else {
-            let field = self.typing().expect("the keyboard types into a field");
+        } else if let Some(field) = self.typing() {
             match ch {
                 Some(ch) => field.insert(ch),
                 None => {
                     field.backspace();
                 }
             }
+        } else {
+            //// A key can arrive with nothing in focus: the address keyboard
+            //// may still be held from the frame before a field was closed.
+            //// That is not a reason to bring down the whole recovery.
+            return;
         }
         self.edits += 1;
     }
@@ -856,8 +943,18 @@ impl App {
                     fx.push(Effect::Reboot(target));
                 }
             }
+            // Keeping the screen lock is agreed to by the slide under the
+            // switch: the switch is turned on, and the words about what it
+            // puts at risk go away with it.
+            Confirm::KeepLock => {
+                self.state.asking_remember = false;
+                self.state.remember_lock = true;
+                self.state.confirm = 0.0;
+                self.refresh();
+                fx.push(Effect::Remember(true));
+            }
             Confirm::Wipe => {
-                let chosen: Vec<Wipe> = WIPES.iter().zip(self.state.wipe).filter(|(_, on)| *on).map(|(&w, _)| w).collect();
+                let chosen: Vec<Wipe> = WIPES.iter().zip(self.state.wipe).filter(|(_, on)| *on).map(|(w, _)| *w).collect();
                 match chosen.is_empty() {
                     true => self.say(l.pick(texts::toast::CHOOSE_WIPE), now),
                     false => fx.push(Effect::Wipe(chosen)),
@@ -937,6 +1034,25 @@ impl App {
                     self.refresh();
                     fx.push(Effect::Merge);
                 }
+            }
+            Confirm::DataAppRemove => {
+                // Where what was asked for is not in the list read, the app is
+                // still taken off by the name it was asked for: the list may
+                // have been read again between the asking and the slide, and a
+                // folder gone is an app gone whether the list names it or not.
+                let asked = self.state.asking_app.take();
+                match asked {
+                    Some(package) => {
+                        let found = self.state.apps.as_ref().and_then(|rows| rows.as_ref().ok()).and_then(|apps| apps.iter().find(|a| a.package == package));
+                        match found {
+                            Some(a) => fx.push(Effect::DataAppRemove(a.package.clone(), a.dir.clone())),
+                            None => fx.push(Effect::DataAppRemove(package.clone(), format!("/data/app/{package}"))),
+                        }
+                    }
+                    None => {}
+                }
+                self.state.confirm = 0.0;
+                self.refresh();
             }
             Confirm::DeleteEntry => fx.push(Effect::Delete(vec![self.entry_path()])),
             Confirm::DeleteEntries => fx.push(Effect::Delete(self.ticked_paths())),

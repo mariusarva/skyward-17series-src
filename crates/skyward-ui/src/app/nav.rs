@@ -134,6 +134,12 @@ impl App {
             Screen::Restore => fx.push(self.find_backups()),
             s @ (Screen::Wipe | Screen::FactoryReset) if left != Screen::FactoryReset => fx.extend(self.arrive_at(s)),
             Screen::Filesystem | Screen::Filesystems if left == Screen::PartWork => fx.push(Effect::ReadFilesystems),
+            // The module's page is gone with the module chosen: the list comes
+            // back read afresh, as a switch may have changed what it says.
+            Screen::Modules if left == Screen::ModuleInfo => {
+                self.state.module = None;
+                fx.push(Effect::ReadModules);
+            }
             _ => {}
         }
         fx
@@ -360,6 +366,17 @@ impl App {
         match s {
             Screen::Mount => vec![Effect::ReadMounts],
             Screen::Filesystems => vec![Effect::ReadFilesystems],
+            // The modules are read each time the page opens, as the apps are:
+            // one may have been switched or marked since, and a list read
+            // before the data partition opened could not be read at all.
+            Screen::Modules => vec![Effect::ReadModules],
+            // The apps are read each time the page opens: one may have been
+            // taken off since, and the list says how much room each holds.
+            // The list already read is kept: reading a phoneful of APKs again
+            // parses every one of them, which is what made opening this page
+            // slow. A removal drops its row from the list it was read into.
+            Screen::DataApps if self.state.apps.as_ref().is_some_and(|rows| rows.as_ref().is_ok_and(|apps| !apps.is_empty())) => Vec::new(),
+            Screen::DataApps => vec![Effect::ReadDataApps],
             Screen::Slot | Screen::Reboot => vec![Effect::ReadSlots],
             Screen::Systems => vec![Effect::ReadSystems],
             Screen::Restore => vec![self.find_backups()],

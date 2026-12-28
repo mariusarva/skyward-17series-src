@@ -106,11 +106,22 @@ impl App {
             Some((user, keys)) => Data::Locked { user, keys, checking: false },
             None => Data::Open,
         };
+        // Whoever is asked for is asked for rather than handed on by itself,
+        // until the phone hands on again what it kept.
         self.state.code.clear();
         self.state.pattern.clear();
         self.state.turned_down = None;
         self.pattern_wipe = None;
         self.refresh();
+    }
+
+    /// The decrypt page has done its work: everything the recovery can open
+    /// is open, and the home page is what to show. The page the recovery
+    /// started on is not kept behind, as leaving it by its own way off is.
+    pub fn decrypted(&mut self) {
+        self.state.data = Data::Open;
+        self.leave(true);
+        self.go_home();
     }
 
     /// The data partition did not open, and why.
@@ -231,7 +242,9 @@ impl App {
         }
     }
 
-    /// Open the data partition, the decrypt page saying so meanwhile.
+    /// Open the data partition, the decrypt page saying so meanwhile. What
+    /// was typed at the screen lock and kept is given to it by itself, where
+    /// keeping it is on and one is kept, so that nobody types it in again.
     pub(super) fn open_data(&mut self) -> Vec<Effect> {
         self.state.data = Data::Opening;
         self.refresh();
@@ -502,7 +515,10 @@ mod tests {
         for k in 0..4 {
             press(&mut app, Key::VolumeDown, 3000 + k * 100);
             let on = lit(&mut app, &f, &i);
-            assert!(matches!(on, Some(Stop::Hit(Action::Skip) | Stop::Back)), "the keys find only the ways off the page, and are on {on:?}");
+            // The switch that keeps the screen lock is the page's own, and
+            // the keys may rest on it; nothing that answers the lock is.
+            let answers = matches!(on, Some(Stop::Hit(Action::Type(_) | Action::Pattern)) | Some(Stop::Dot(_)));
+            assert!(!answers, "the keys reach nothing that answers the lock while it is held off, and are on {on:?}");
         }
         app.tick(31_000);
         app.frame(&f, &i);
