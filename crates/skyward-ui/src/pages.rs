@@ -682,9 +682,10 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
     if let Some(wl) = &cx.state.wlan {
         tools.push((l.pick(texts::page::WLAN).to_string(), Icon::Wlan, Some(fmt::wlan_value(l, wl).to_string()), Action::Open(Screen::Wlan), accent));
     }
-    let starts = systems_value(cx);
     if cx.state.offers(Screen::Systems) {
-        tools.push((l.pick(texts::page::DUAL_BOOT).to_string(), Icon::Systems, starts.clone(), Action::Open(Screen::Systems), accent));
+        // The title alone: the systems' names beside it squeezed it to one
+        // letter with an ellipsis.
+        tools.push((l.pick(texts::page::DUAL_BOOT).to_string(), Icon::Systems, None, Action::Open(Screen::Systems), accent));
     }
     tools.push((l.pick(texts::page::MOUNT).to_string(), Icon::Mount, None, Action::Open(Screen::Mount), t.pal.subtitle));
     tools.push((l.pick(texts::page::DECRYPT).to_string(), Icon::Lock, Some(fmt::data(l, &cx.state.data).to_string()), Action::Open(Screen::Decrypt), accent));
@@ -867,20 +868,6 @@ fn modules_value(cx: &Ctx) -> Option<String> {
         None => None,
         Some(Err(_)) => Some(l.pick(texts::modules::NOT_READ).to_string()),
         Some(Ok(list)) => Some(list.len().to_string()),
-    }
-}
-
-/// What the home page says beside its entry to the systems: the one that
-/// starts, where a second system is installed, once they are read.
-fn systems_value(cx: &Ctx) -> Option<String> {
-    let l = cx.state.lang;
-    match &cx.state.systems {
-        Some(Ok(systems)) => Some(match (&systems.other, starting(systems)) {
-            (None, _) => l.pick(texts::home::NO_SECOND_SYSTEM).into(),
-            (Some(_), Who::Installed) => systems.installed.name.clone(),
-            (Some(other), Who::Other) => other.name.clone(),
-        }),
-        _ => None,
     }
 }
 

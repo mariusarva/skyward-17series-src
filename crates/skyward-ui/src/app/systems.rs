@@ -196,14 +196,24 @@ mod tests {
         assert!(app.frame(&f, &i).hits.iter().all(|h| h.action != Action::Open(Screen::Systems)), "no init_boot partitions in both slots");
         let app = systems_page(&f, &i, two_systems());
         assert_eq!(app.screen(), Screen::Systems);
-        let named = |systems| {
+        let home = |systems| {
             let mut app = App::new(Screen::Home, W, H, PPD);
             (app.state.dual_boot, app.state.systems) = (true, Some(Ok(systems)));
             let t = app.theme();
             let cx = Ctx { t: &t, f: &f, info: &i, state: &app.state, term: None, band: None };
-            pages::render(Screen::Home, &cx).canvas.data.clone()
+            crate::canvas::watch_texts();
+            let data = pages::render(Screen::Home, &cx).canvas.data.clone();
+            (data, crate::canvas::take_watched())
         };
-        assert!(named(two_systems()) != named(Overview { other_starts: true, ..two_systems() }), "the home page names the one that starts");
+        let (plain, seen) = home(two_systems());
+        let (other_starts, _) = home(Overview { other_starts: true, ..two_systems() });
+        assert_eq!(plain, other_starts, "the dual-boot tile leaves the systems' names off it");
+        assert!(seen.drawn.iter().any(|d| d.text == "双系统"), "the dual-boot title is drawn");
+        assert!(!seen.cut.contains("双系统") && !seen.smaller.contains_key("双系统"), "the title fits the tile whole");
+        assert!(
+            !seen.drawn.iter().any(|d| ["未安装第二系统", "HyperOS 3", "Ubuntu Touch"].contains(&d.text.as_str())),
+            "nothing stands beside the dual-boot title"
+        );
     }
 
     #[test]
