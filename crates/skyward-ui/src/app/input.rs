@@ -181,6 +181,7 @@ impl App {
             }
             Touch::Down(_, x, y) => {
                 self.tracker.clear();
+                self.tool_drag = None;
                 self.tracker.add(now, y);
                 self.field = None;
                 // Under a list open from a round button nothing answers: a
@@ -315,6 +316,12 @@ impl App {
                         let knob_x = track.x + (track.w - track.h) * self.state.confirm;
                         Drag::Confirm { which, track, grab: x - knob_x }
                     }
+                    Some((Action::DragTool(tool), rect)) => {
+                        let order = QuickTool::ordered(&self.state);
+                        let index = order.iter().position(|t| *t == tool).unwrap_or(0);
+                        self.tool_drag = Some(ToolDrag { tool, from_y: y, index, row_h: rect.h.max(1.0), order });
+                        Drag::ToolDrag
+                    }
                     Some((Action::Pattern, _)) => {
                         self.state.pattern.clear();
                         self.trace(&t, x, y + scroll);
@@ -402,6 +409,22 @@ impl App {
                     if !matches!(self.drag, Drag::Press { .. }) {
                         self.let_row_go(now);
                     }
+                }
+                Drag::ToolDrag => {
+                    if let Some(d) = self.tool_drag.clone() {
+                        let steps = ((y - d.from_y) / d.row_h).round() as isize;
+                        let to = (d.index as isize + steps).clamp(0, (d.order.len() - 1) as isize) as usize;
+                        let mut order = d.order.clone();
+                        if to != d.index {
+                            let tool = order.remove(d.index);
+                            order.insert(to, tool);
+                            let now_order: Vec<_> = QuickTool::ordered(&self.state);
+                            if order != now_order {
+                                fx.extend(self.act(Action::ToolMoveTo(d.tool, to), now));
+                            }
+                        }
+                    }
+                    self.drag = Drag::ToolDrag;
                 }
                 Drag::Scroll { last } => {
                     self.tracker.add(now, y);

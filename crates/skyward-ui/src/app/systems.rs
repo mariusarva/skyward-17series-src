@@ -198,6 +198,7 @@ mod tests {
         assert_eq!(app.screen(), Screen::Systems);
         let home = |systems| {
             let mut app = App::new(Screen::Home, W, H, PPD);
+            madrid(&mut app);
             (app.state.dual_boot, app.state.systems) = (true, Some(Ok(systems)));
             let t = app.theme();
             let cx = Ctx { t: &t, f: &f, info: &i, state: &app.state, term: None, band: None };
@@ -348,6 +349,7 @@ mod tests {
     fn a_stopped_second_system_says_why_on_its_page_and_from_the_home_card() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
+        madrid(&mut app);
         app.state.dual_boot = true;
         app.system_stopped("no partition userdata showed within 15s".into());
         assert_eq!(app.screen(), Screen::Systems);

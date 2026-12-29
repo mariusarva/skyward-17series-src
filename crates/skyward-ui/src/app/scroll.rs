@@ -495,6 +495,7 @@ mod tests {
     fn the_about_page_brings_title_and_bar_together_once_the_version_fades() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::About, W, H, PPD);
+        madrid(&mut app);
         app.frame(&f, &i);
         let t = app.theme();
         // madrid 的 About 没有 hero 大图，栏仍随滚动收敛：大标题淡出后标题来，内容滑到栏下时栏来。

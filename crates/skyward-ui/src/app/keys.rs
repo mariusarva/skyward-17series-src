@@ -500,6 +500,7 @@ mod tests {
     fn without_a_touchscreen_the_first_control_is_lit_at_once() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
+        madrid(&mut app);
         app.frame(&f, &i);
         assert_eq!(app.light(0.0), None, "a page opens to the touch");
         app.touchscreen_missing();
@@ -512,6 +513,7 @@ mod tests {
     fn the_volume_keys_light_the_controls_down_the_page_and_up_it() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
+        madrid(&mut app);
         app.frame(&f, &i);
         assert!(!app.keys, "a page opens to the touch");
         press(&mut app, Key::VolumeDown, 0);
@@ -856,6 +858,7 @@ mod tests {
     fn a_volume_key_held_moves_the_light_on_and_on() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
+        madrid(&mut app);
         app.frame(&f, &i);
         app.key(Key::VolumeDown, 0);
         assert_eq!(app.deadline(0), Some(CHORD_MS), "it waits for the power key first");
@@ -871,6 +874,33 @@ mod tests {
         app.key_up(Key::VolumeDown, REPEAT_DELAY_MS + REPEAT_MS + 10);
         app.tick(REPEAT_DELAY_MS + REPEAT_MS * 5);
         assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Backup))), "let go, it stops");
+    }
+
+    #[test]
+    fn the_original_theme_draws_the_r23_upstream_home_and_about_hero() {
+        let (f, i) = (fonts(), info());
+        // Classic 是官方上游 R23 主题：折叠搜索栏 + 上游首页布局。
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        assert!(app.state.upstream_ui(), "默认主题走上游客厅 UI");
+        let fr = app.frame(&f, &i);
+        assert!(fr.fold.is_some(), "上游首页有折叠搜索栏");
+        assert!(fr.hits.iter().any(|h| h.action == Action::Open(Screen::Search)), "搜索栏可点");
+        let mut about = App::new(Screen::About, W, H, PPD);
+        let fr = about.frame(&f, &i);
+        assert!(fr.hero.is_some(), "上游 About 页有光场");
+        assert!(fr.hits.iter().any(|h| h.action == Action::Open(Screen::Search)) == false, "About 没有搜索栏");
+
+        // 切到 madrid 主题：没有折叠栏、About 没有光场，首页是 madrid 卡片与快捷工具。
+        let mut m = App::new(Screen::Home, W, H, PPD);
+        madrid(&mut m);
+        assert!(!m.state.upstream_ui());
+        let fr = m.frame(&f, &i);
+        assert!(fr.fold.is_none(), "madrid 首页没有折叠栏");
+        assert!(!fr.hits.iter().any(|h| h.action == Action::Open(Screen::Search)), "madrid 首页没有搜索栏");
+        assert!(fr.hits.iter().any(|h| h.action == Action::Open(Screen::DataApps)), "madrid 快捷工具还在");
+        let mut ma = App::new(Screen::About, W, H, PPD);
+        madrid(&mut ma);
+        assert!(ma.frame(&f, &i).hero.is_none(), "madrid About 没有光场");
     }
 
 }

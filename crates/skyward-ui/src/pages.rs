@@ -1,6 +1,6 @@
 use crate::app::{
     Action, AutoRoot, BackupAt, BackupEnd, BackupField, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field, FileKind,
-    FileOp, FileTask, Folder, Frame, FsAction, FsChoice, FsRow, Have, Hit, Install, JobEnd, Keep, KernelSuEnd, Keys, LeftOut, LeftOutWhy, Log,
+    FileOp, FileTask, Folder, Fold, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, Install, JobEnd, Keep, KernelSuEnd, Keys, LeftOut, LeftOutWhy, Log,
     Menu, Missing, Part, Pick, Place, QuickTool, Region, Rows,
     Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
     ADDABLE, AOD_DATES, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, LOGS, MEDIA_PART, SCREEN_OFF, SORT_KEYS, TARGETS, TIME_ZONES,
@@ -19,7 +19,7 @@ use crate::term::{self, Term};
 use crate::texts;
 use crate::theme::Theme;
 use crate::icons::{self, Icon};
-use crate::widgets::{self, Caption, Detail, DockButton, Outline, Row, SystemCard, SystemMark, Tone, Trail};
+use crate::widgets::{self, Caption, Detail, DockButton, Fact, Outline, Row, SystemCard, SystemMark, Tone, Trail};
 use skyward_info::{DeviceInfo, VERSION};
 use skyward_install::{Outcome, Place as FlashPlace, Reflash, Refusal, Stage};
 use skyward_net::download::Progress;
@@ -188,6 +188,9 @@ pub fn confirm_label(which: Confirm, s: &State) -> (&'static str, bool) {
 
 /// The home page's large title.
 pub const HOME_TITLE: &str = "Skyward";
+
+/// The author credited on the upstream About page.
+const AUTHOR: &str = "© 2026 Kirk Lin";
 
 /// Where the phone can restart to, and what is said under the name of one
 /// that wants it.
@@ -406,7 +409,167 @@ pub fn home(cx: &Ctx) -> Frame {
 }
 
 /// [`home`] with `active` screen highlighted for split-pane navigation sidebars.
+/// The official upstream theme draws the upstream home; the four madrid
+/// themes keep their card home.
 pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
+    if cx.state.upstream_ui() {
+        home_upstream(cx, active)
+    } else {
+        home_madrid(cx, active)
+    }
+}
+
+/// The upstream home, laid out like the stock Settings root: title, search
+/// bar, a device card and grouped list rows, including the quick tools in
+/// the order the settings keep.
+fn home_upstream(cx: &Ctx, active: Option<Screen>) -> Frame {
+    let (t, f, i, l) = (cx.t, cx.f, cx.info, cx.state.lang);
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let bar = Rect::new(t.m.margin, t.m.content_top, t.m.w as f32 - t.m.margin * 2.0, t.m.search_h);
+    let mut y = bar.y + bar.h + t.m.after_search;
+    let cards_top = y;
+    let fold = Fold { bar, hint: l.pick(texts::search::HINT), span: cards_top - bar.y };
+    out.push(Hit { rect: bar, action: Action::Open(Screen::Search) });
+
+    let sub = match &i.os_version {
+        Some(v) => format!("{} · {v}", i.codename),
+        None => i.codename.clone(),
+    };
+    let low = match i.battery.as_ref().and_then(skyward_install::battery_refusal) {
+        Some(Refusal::Battery { level, charging }) => Some(fmt::battery_low(l, level, charging)),
+        _ => None,
+    };
+    let next = match (i.slot, &cx.state.boot_slots) {
+        (Some(now), Some(Ok(slots))) if slots.active != now => Some(fmt::next_boot(l, slots.active, now)),
+        _ => None,
+    };
+    let mut rows = Vec::new();
+    let mut opens = Vec::new();
+    if let Some((title, note)) = &low {
+        rows.push(Row::new(title).icon(RED, Icon::Battery).subtitle(note).trail(Trail::None));
+        opens.push(None);
+    }
+    if let Some(note) = fmt::snapshot_note(l, &i.snapshot) {
+        rows.push(Row::new(fmt::snapshot(l, &i.snapshot)).icon(ORANGE, Icon::Layers).subtitle(note).trail(Trail::Arrow));
+        opens.push(Some(Action::Open(Screen::Update)));
+    }
+    if let Some((title, note)) = &next {
+        rows.push(Row::new(title).icon(ORANGE, Icon::Power).subtitle(note).trail(Trail::Arrow));
+        opens.push(Some(Action::Open(Screen::Slot)));
+    }
+    if cx.state.system_notice.is_some() {
+        let why = l.pick(texts::home::TAP_TO_SEE_WHY);
+        rows.push(Row::new(l.pick(texts::systems::SECOND_FAILED)).icon(RED, Icon::Systems).subtitle(why).trail(Trail::Arrow));
+        opens.push(Some(Action::Open(Screen::Systems)));
+    }
+    for missing in &cx.state.missing {
+        use texts::home::missing as said;
+        let title = l.pick(match missing {
+            Missing::Vibration => said::VIBRATION,
+            Missing::Brightness => said::BRIGHTNESS,
+            Missing::Settings => said::SETTINGS,
+            Missing::Details => said::DETAILS,
+        });
+        rows.push(Row::new(title).icon(ORANGE, Icon::Log).subtitle(l.pick(said::WHY)).trail(Trail::Arrow));
+        opens.push(Some(Action::Open(Screen::Logs)));
+    }
+    let card_active = if active == Some(Screen::About) {
+        Some(0)
+    } else {
+        opens.iter().position(|open| active.is_some_and(|a| *open == Some(Action::Open(a)))).map(|k| k + 1)
+    };
+    let card = widgets::device_card_active(&mut c, t, f, y, &i.model, &sub, &rows, card_active);
+    out.push(Hit { rect: card.rows[0], action: Action::Open(Screen::About) });
+    out.extend(card.rows[1..].iter().zip(&opens).filter_map(|(&rect, open)| open.map(|action| Hit { rect, action })));
+    y = card.bottom + t.m.card_gap;
+
+    // WLAN and dual boot lead on the stock Settings root when present.
+    let mut rows = Vec::new();
+    let mut opens = Vec::new();
+    if let Some(w) = &cx.state.wlan {
+        rows.push(Row::new(l.pick(texts::page::WLAN)).icon(BLUE, Icon::Wlan).trail(Trail::Value(fmt::wlan_value(l, w))));
+        opens.push(Action::Open(Screen::Wlan));
+    }
+    let starts = systems_value(cx);
+    if cx.state.offers(Screen::Systems) {
+        let row = Row::new(l.pick(texts::page::DUAL_BOOT)).icon(PURPLE, Icon::Systems);
+        rows.push(match &starts {
+            Some(value) => row.trail(Trail::Value(value)),
+            None => row,
+        });
+        opens.push(Action::Open(Screen::Systems));
+    }
+    if !rows.is_empty() {
+        let first_active = opens.iter().position(|open| active.is_some_and(|a| *open == Action::Open(a)));
+        let first = widgets::list_active(&mut c, t, f, y, &rows, first_active);
+        out.extend(hits(&first.rows, &opens));
+        y = first.bottom + t.m.card_gap;
+    }
+
+    // The quick tools as grouped list rows, in the order the drag handles
+    // in QuickTools keep, with the switches' hidden tools left out.
+    y = widgets::section(&mut c, t, f, y, l.pick(texts::page::TOOLS));
+    let entries: Vec<(QuickTool, Option<String>)> = QuickTool::ordered(cx.state)
+        .into_iter()
+        .filter(|&tool| quick_tool_shown(cx.state, tool))
+        .map(|tool| {
+            let value = match tool {
+                QuickTool::Wlan => cx.state.wlan.as_ref().map(|wl| fmt::wlan_value(l, wl).to_string()),
+                QuickTool::Decrypt => Some(fmt::data(l, &cx.state.data).to_string()),
+                _ => None,
+            };
+            (tool, value)
+        })
+        .collect();
+    let mut tool_rows: Vec<Row> = Vec::new();
+    let mut tool_screens: Vec<Action> = Vec::new();
+    for (tool, value) in &entries {
+        let (color, icon) = quick_tool_mark(*tool);
+        let row = Row::new(quick_tool_title(*tool, l)).icon(color, icon);
+        tool_rows.push(match value.as_deref() {
+            Some(value) => row.trail(Trail::Value(value)),
+            None => row,
+        });
+        tool_screens.push(Action::Open(tool.screen()));
+    }
+    if !tool_rows.is_empty() {
+        let tool_active = active.and_then(|a| tool_screens.iter().position(|&s| s == Action::Open(a)));
+        let tools = widgets::list_active(&mut c, t, f, y, &tool_rows, tool_active);
+        out.extend(hits(&tools.rows, &tool_screens));
+        y = tools.bottom + t.m.card_gap;
+    }
+
+    let target = l.pick(REBOOT_TARGETS[cx.state.reboot].0);
+    let system_screens = [Screen::Wipe, Screen::Advanced, Screen::Settings, Screen::Reboot];
+    let system_active = active.and_then(|a| system_screens.iter().position(|&s| s == a));
+    let system = widgets::list_active(&mut c, t, f, y, &[
+        Row::new(l.pick(texts::page::WIPE)).icon(RED, Icon::Wipe),
+        Row::new(l.pick(texts::page::ADVANCED)).icon(SLATE, Icon::More),
+        Row::new(l.pick(texts::page::SETTINGS)).icon(SLATE, Icon::Gear),
+        Row::new(l.pick(texts::page::REBOOT)).icon(ORANGE, Icon::Power).trail(Trail::Value(target)),
+    ], system_active);
+    out.extend(hits(&system.rows, &system_screens.map(Action::Open)));
+    let height = fitted(t, system.bottom).max(t.m.h + fold.span.ceil() as u32);
+    Frame { back: false, fold: Some(fold), ..Frame::new(t, c.crop_height(height), out, HOME_TITLE, cards_top) }
+}
+
+/// What the home page says beside its entry to the systems: the one that
+/// starts, where a second system is installed, once they are read.
+fn systems_value(cx: &Ctx) -> Option<String> {
+    let l = cx.state.lang;
+    match &cx.state.systems {
+        Some(Ok(systems)) => Some(match (&systems.other, starting(systems)) {
+            (None, _) => l.pick(texts::home::NO_SECOND_SYSTEM).into(),
+            (Some(_), Who::Installed) => systems.installed.name.clone(),
+            (Some(other), Who::Other) => other.name.clone(),
+        }),
+        _ => None,
+    }
+}
+
+/// The madrid card home, used by the four themes after the upstream one.
+fn home_madrid(cx: &Ctx, active: Option<Screen>) -> Frame {
     let (t, f, i, l) = (cx.t, cx.f, cx.info, cx.state.lang);
     let mut c = long_page(cx);
     paint_wallpaper(&mut c, &t, cx.state.wallpaper);
@@ -893,6 +1056,89 @@ fn update_value(cx: &Ctx) -> &'static str {
 
 /// Preferences, opening with the stock「显示与亮度」theme previews.
 pub fn settings(cx: &Ctx) -> Frame {
+    if cx.state.upstream_ui() {
+        settings_upstream(cx)
+    } else {
+        settings_madrid(cx)
+    }
+}
+
+/// The upstream settings list: light/dark previews, brightness, vibration,
+/// general, USB, decrypt, debugging and about, plus the entries to the
+/// five-theme picker and the quick tools.
+fn settings_upstream(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let top = t.m.content_top;
+    let themes = widgets::theme_picker(&mut c, t, f, l, top + t.m.dp(8.9));
+    out.extend(hits(&themes.rows, &[
+        Action::Theme(crate::theme::Kind::Classic),
+        Action::Theme(crate::theme::Kind::Obsidian),
+    ]));
+    let now = theme_name(l, s.theme);
+    let shown_tools = QuickTool::ALL.iter().filter(|tool| quick_tool_shown(s, **tool)).count();
+    let tools_value = format!("{shown_tools}/{}", QuickTool::ALL.len());
+    let appearance = widgets::list(&mut c, t, f, themes.bottom, &[
+        Row::new(l.pick(texts::page::APPEARANCE)).trail(Trail::Value(&now)),
+        Row::new(l.pick(texts::page::QUICK_TOOLS)).trail(Trail::Value(&tools_value)),
+    ]);
+    out.extend(hits(&appearance.rows, &[Action::Open(Screen::Theme), Action::Open(Screen::QuickTools)]));
+    let mut y = widgets::section(&mut c, t, f, appearance.bottom, l.pick(texts::settings::BRIGHTNESS));
+    let off = fmt::screen_off(l, SCREEN_OFF[s.screen_off]);
+    let below = Row::new(l.pick(texts::page::SCREEN_TIMEOUT)).trail(Trail::Value(&off));
+    let slider = widgets::slider_card(&mut c, t, f, y, Caption::Sun, l.pick(texts::settings::SCREEN_BRIGHTNESS), slider_place(s.brightness), Some(below));
+    out.push(Hit { rect: slider.track, action: Action::Slider(Slider::Brightness) });
+    if let Some(r) = slider.below {
+        out.push(Hit { rect: r, action: Action::Open(Screen::ScreenOff) });
+    }
+    y = widgets::section(&mut c, t, f, slider.bottom, l.pick(texts::settings::VIBRATION));
+    let below = Row::new(l.pick(texts::settings::TOUCH_VIBRATION)).trail(Trail::Switch(s.vibrate));
+    let vibration = widgets::slider_card(&mut c, t, f, y, Caption::Vibrate, l.pick(texts::settings::VIBRATION_INTENSITY), s.vibration, Some(below));
+    out.push(Hit { rect: vibration.track, action: Action::Slider(Slider::Vibration) });
+    if let Some(r) = vibration.below {
+        out.push(Hit { rect: r, action: Action::Toggle(Switch::Vibrate) });
+    }
+    y = widgets::section(&mut c, t, f, vibration.bottom, l.pick(texts::settings::GENERAL));
+    let general = widgets::list(&mut c, t, f, y, &[
+        Row::new(l.pick(texts::page::LANGUAGE)).icon(BLUE, Icon::Globe).trail(Trail::Value(l.name())),
+        Row::new(l.pick(texts::page::TIME_ZONE)).icon(ORANGE, Icon::Clock).trail(Trail::Value(s.zone_name())),
+    ]);
+    out.extend(hits(&general.rows, &[Action::Open(Screen::Language), Action::Open(Screen::TimeZone)]));
+    y = widgets::section(&mut c, t, f, general.bottom, "USB");
+    let usb = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::settings::FILE_TRANSFER)).icon(BLUE, Icon::Usb).trail(Trail::Switch(s.file_transfer))]);
+    out.extend(hits(&usb.rows, &[Action::Toggle(Switch::FileTransfer)]));
+    y = widgets::footnote(&mut c, t, f, usb.bottom, l.pick(texts::settings::FILE_TRANSFER_NOTE));
+    let adb = widgets::list(&mut c, t, f, y + t.m.card_gap, &[Row::new(l.pick(texts::settings::ADB)).icon(GREEN, Icon::Terminal).trail(Trail::Switch(s.adb))]);
+    out.extend(hits(&adb.rows, &[Action::Toggle(Switch::Adb)]));
+    y = widgets::footnote(&mut c, t, f, adb.bottom, l.pick(texts::settings::ADB_NOTE));
+    y = widgets::section(&mut c, t, f, y, l.pick(texts::settings::DECRYPT_SECION));
+    let keeping = widgets::list(&mut c, t, f, y, &[
+        Row::new(l.pick(texts::settings::REMEMBER_LOCK)).icon(if s.remember_lock { BLUE } else { SLATE }, Icon::Lock).trail(Trail::Switch(s.remember_lock)),
+    ]);
+    out.extend(hits(&keeping.rows, &[Action::Toggle(Switch::RememberLock)]));
+    y = widgets::footnote(&mut c, t, f, keeping.bottom, l.pick(texts::settings::REMEMBER_LOCK_NOTE));
+    y = widgets::section(&mut c, t, f, y, l.pick(texts::settings::DEBUGGING));
+    let debug = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::page::TERMINAL)).icon(SLATE, Icon::Terminal)]);
+    out.extend(hits(&debug.rows, &[Action::Open(Screen::Terminal)]));
+    y = widgets::section(&mut c, t, f, debug.bottom, l.pick(texts::settings::ABOUT));
+    let mut rows = vec![Row::new(l.pick(texts::page::ABOUT)).trail(Trail::Value(VERSION))];
+    let mut opens = vec![Action::Open(Screen::About)];
+    if s.offers(Screen::SkywardUpdate) {
+        let row = Row::new(l.pick(texts::page::SKYWARD_UPDATE));
+        rows.push(match skyward_value(cx) {
+            Some(value) => row.trail(Trail::Value(value)),
+            None => row,
+        });
+        opens.push(Action::Open(Screen::SkywardUpdate));
+    }
+    let about = widgets::list(&mut c, t, f, y, &rows);
+    out.extend(hits(&about.rows, &opens));
+    Frame::new(t, fit(c, t, about.bottom), out, l.pick(texts::page::SETTINGS), top)
+}
+
+/// The madrid settings list, used by the four themes after the upstream one.
+fn settings_madrid(cx: &Ctx) -> Frame {
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
     let mut c = long_page(cx);
     let mut out = Vec::new();
@@ -1122,19 +1368,34 @@ pub fn theme(cx: &Ctx) -> Frame {
         let (px, py) = (x + m.dp(10.0), y + m.dp(10.0));
         let (pw, ph) = (w - m.dp(20.0), m.dp(64.0));
         c.fill_round_rect(px, py, pw, ph, m.dp(12.0), pal.bg);
-        c.fill_round_rect(px + m.dp(9.0), py + m.dp(10.0), pw * 0.42, m.dp(5.0), m.dp(2.5), pal.text);
-        c.fill_round_rect(px + m.dp(9.0), py + m.dp(19.0), pw * 0.28, m.dp(4.0), m.dp(2.0), pal.subtitle);
-        let (kx, ky) = (px + m.dp(9.0), py + m.dp(29.0));
-        let (kw, kh) = (pw - m.dp(18.0), m.dp(27.0));
-        c.fill_round_rect(kx, ky, kw, kh, m.dp(8.0), pal.card);
-        c.fill_round_rect(kx + m.dp(7.0), ky + m.dp(8.0), kw * 0.42, m.dp(4.0), m.dp(2.0), pal.text);
-        c.fill_round_rect(kx + m.dp(7.0), ky + m.dp(15.0), kw * 0.27, m.dp(3.5), m.dp(1.75), pal.subtitle);
-        let tw = m.dp(18.0);
-        let th = m.dp(9.0);
-        let tx = kx + kw - m.dp(7.0) - tw;
-        let ty = ky + kh / 2.0 - th / 2.0;
-        c.fill_round_rect(tx, ty, tw, th, th / 2.0, pal.accent);
-        c.fill_circle(tx + tw - th / 2.0, ty + th / 2.0, th / 2.0 - m.dp(1.2), pal.bg);
+        if *kind == crate::theme::Kind::Classic {
+            // Upstream home in miniature: title, search bar, device card and
+            // grouped list rows.
+            c.fill_round_rect(px + m.dp(9.0), py + m.dp(7.0), pw * 0.34, m.dp(5.5), m.dp(2.5), pal.text);
+            c.fill_round_rect(px + m.dp(9.0), py + m.dp(16.0), pw - m.dp(18.0), m.dp(7.0), m.dp(3.5), pal.search);
+            let (kx, ky) = (px + m.dp(9.0), py + m.dp(27.0));
+            let (kw, kh) = (pw - m.dp(18.0), m.dp(16.0));
+            c.fill_round_rect(kx, ky, kw, kh, m.dp(6.0), pal.card);
+            c.fill_circle(kx + m.dp(8.0), ky + m.dp(8.0), m.dp(4.0), pal.avatar);
+            c.fill_round_rect(kx + m.dp(15.0), ky + m.dp(5.0), kw * 0.42, m.dp(3.0), m.dp(1.5), pal.text);
+            c.fill_round_rect(kx + m.dp(15.0), ky + m.dp(10.0), kw * 0.28, m.dp(2.5), m.dp(1.25), pal.subtitle);
+            c.fill_round_rect(kx, ky + kh + m.dp(3.0), kw, m.dp(13.0), m.dp(5.0), pal.card);
+            c.fill_round_rect(kx + m.dp(7.0), ky + kh + m.dp(8.0), kw * 0.45, m.dp(3.0), m.dp(1.5), pal.subtitle);
+        } else {
+            c.fill_round_rect(px + m.dp(9.0), py + m.dp(10.0), pw * 0.42, m.dp(5.0), m.dp(2.5), pal.text);
+            c.fill_round_rect(px + m.dp(9.0), py + m.dp(19.0), pw * 0.28, m.dp(4.0), m.dp(2.0), pal.subtitle);
+            let (kx, ky) = (px + m.dp(9.0), py + m.dp(29.0));
+            let (kw, kh) = (pw - m.dp(18.0), m.dp(27.0));
+            c.fill_round_rect(kx, ky, kw, kh, m.dp(8.0), pal.card);
+            c.fill_round_rect(kx + m.dp(7.0), ky + m.dp(8.0), kw * 0.42, m.dp(4.0), m.dp(2.0), pal.text);
+            c.fill_round_rect(kx + m.dp(7.0), ky + m.dp(15.0), kw * 0.27, m.dp(3.5), m.dp(1.75), pal.subtitle);
+            let tw = m.dp(18.0);
+            let th = m.dp(9.0);
+            let tx = kx + kw - m.dp(7.0) - tw;
+            let ty = ky + kh / 2.0 - th / 2.0;
+            c.fill_round_rect(tx, ty, tw, th, th / 2.0, pal.accent);
+            c.fill_circle(tx + tw - th / 2.0, ty + th / 2.0, th / 2.0 - m.dp(1.2), pal.bg);
+        }
         let name = theme_name(l, *kind);
         c.text_top(&f.heading, name, x + m.dp(14.0), y + m.dp(82.0), m.row_title_px, pal.text, Some(w - m.dp(28.0)));
         let note = match kind {
@@ -1291,7 +1552,7 @@ fn quick_tool_mark(tool: QuickTool) -> (Rgba, Icon) {
 }
 
 /// The quick tools of the home page, each turned on or off, in the order
-/// the settings keep and moved up or down by the arrows beside each switch.
+/// the settings keep and dragged into place by the grip beside each switch.
 pub fn quick_tools_page(cx: &Ctx) -> Frame {
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
     let mut c = long_page(cx);
@@ -1310,34 +1571,25 @@ pub fn quick_tools_page(cx: &Ctx) -> Frame {
     let m = &t.m;
     let right = m.w as f32 - m.margin;
     let switch_left = right - m.inner - m.switch_w;
-    let (aw, ah, stroke) = (m.dp(8.0), m.dp(9.0), m.dp(1.6));
-    let up_x = switch_left - m.dp(40.0);
-    let down_x = switch_left - m.dp(16.0);
-    let hit_w = m.dp(22.0);
-    for (i, (&tool, &rect)) in order.iter().zip(&list.rows).enumerate() {
+    let (grip_w, stroke) = (m.dp(9.0), m.dp(1.6));
+    let grip_x = switch_left - m.dp(16.0);
+    let hit_w = m.dp(24.0);
+    for (&tool, &rect) in order.iter().zip(&list.rows) {
         let cy = rect.y + rect.h / 2.0;
         let hit_h = m.dp(40.0).min(rect.h);
-        // The switch keeps the tap: the arrows beside it have hits of their own.
+        // The switch keeps its tap; the grip left of it starts a drag.
         out.push(Hit {
             rect: Rect::new(switch_left - m.dp(2.0), rect.y, m.switch_w + m.dp(4.0), rect.h),
             action: Action::Toggle(Switch::QuickTool(tool)),
         });
-        if i > 0 {
-            c.line(up_x - aw / 2.0, cy + ah / 2.0, up_x, cy - ah / 2.0, stroke, t.pal.updown);
-            c.line(up_x, cy - ah / 2.0, up_x + aw / 2.0, cy + ah / 2.0, stroke, t.pal.updown);
-            out.push(Hit {
-                rect: Rect::new(up_x - hit_w / 2.0, cy - hit_h / 2.0, hit_w, hit_h),
-                action: Action::MoveTool(tool, -1),
-            });
+        for k in -1..=1 {
+            let gy = cy + k as f32 * m.dp(3.2);
+            c.line(grip_x - grip_w / 2.0, gy, grip_x + grip_w / 2.0, gy, stroke, t.pal.updown);
         }
-        if i + 1 < order.len() {
-            c.line(down_x - aw / 2.0, cy - ah / 2.0, down_x, cy + ah / 2.0, stroke, t.pal.updown);
-            c.line(down_x, cy + ah / 2.0, down_x + aw / 2.0, cy - ah / 2.0, stroke, t.pal.updown);
-            out.push(Hit {
-                rect: Rect::new(down_x - hit_w / 2.0, cy - hit_h / 2.0, hit_w, hit_h),
-                action: Action::MoveTool(tool, 1),
-            });
-        }
+        out.push(Hit {
+            rect: Rect::new(grip_x - hit_w / 2.0, cy - hit_h / 2.0, hit_w, hit_h),
+            action: Action::DragTool(tool),
+        });
     }
     let y = widgets::footnote(&mut c, t, f, list.bottom, l.pick(texts::quick_tools::ORDER_NOTE));
     let y = widgets::footnote(&mut c, t, f, y, l.pick(texts::quick_tools::NOTE));
@@ -2019,14 +2271,81 @@ pub fn mount(cx: &Ctx) -> Frame {
     Frame::new(t, fit(c, t, bottom), out, l.pick(texts::page::MOUNT), top)
 }
 
-/// Who made the recovery, as the About page names them under its version.
-const AUTHOR: &str = "© 2026 Kirk Lin";
-
 /// About this device, modelled on the stock「我的设备」: the wordmark, the
 /// version and its author over a moving colour field, and the summary,
 /// hardware and link cards scrolling over it. Only the cards are drawn
 /// here; the canvas is clear wherever the field shows.
 pub fn about(cx: &Ctx) -> Frame {
+    if cx.state.upstream_ui() {
+        about_upstream(cx)
+    } else {
+        about_madrid(cx)
+    }
+}
+
+/// The upstream About page: the Skyward wordmark over the theme's moving
+/// light field, with the facts and spec cards scrolling over it.
+fn about_upstream(cx: &Ctx) -> Frame {
+    let (t, f) = (cx.t, cx.f);
+    let m = &t.m;
+    let (_, _, bottom) = about_cards_upstream(cx, &mut Canvas::band(m.w, m.h * 3, 0..0, 0..0, Rgba { r: 0, g: 0, b: 0, a: 0 }));
+    let mut c = Canvas::new(m.w, fitted(t, bottom));
+    let (out, summary_top, bottom) = about_cards_upstream(cx, &mut c);
+    let canvas = fit(c, t, bottom);
+    let art = HeroArt {
+        wordmark: widgets::wordmark(t, f, "Skyward", m.dp(233.7), m.dp(37.8)),
+        version: widgets::version_line(t, f, VERSION),
+        author: widgets::author_line(t, f, AUTHOR),
+        runs: canvas.runs(),
+    };
+    Frame { header: false, hero: Some(art), ..Frame::new(t, canvas, out, cx.state.lang.pick(texts::page::ABOUT), summary_top) }
+}
+
+/// The About page's cards on `c`, as in upstream: what touching them does,
+/// where the first starts, and where the last ends.
+fn about_cards_upstream(cx: &Ctx, c: &mut Canvas) -> (Vec<Hit>, f32, f32) {
+    let (t, f, i, l) = (cx.t, cx.f, cx.info, cx.state.lang);
+    let m = &t.m;
+    let tone = Tone::hero(t);
+    let mut out = Vec::new();
+    let storage = i.storage.as_ref().map(|s| fmt::storage_used(s).unwrap_or_else(|| fmt::capacity(s.total)));
+    let mut facts = vec![Fact { title: l.pick(texts::specs::MODEL), value: i.model.clone(), link: storage.is_none() }];
+    if let Some(storage) = storage {
+        facts.push(Fact { title: l.pick(texts::specs::STORAGE), value: storage, link: true });
+    }
+    let link = facts.len() - 1;
+    if let Some(v) = &i.os_version {
+        facts.push(Fact { title: l.pick(texts::specs::OS_VERSION), value: v.clone(), link: false });
+    }
+    if let Some(r) = &i.android {
+        facts.push(Fact { title: l.pick(texts::specs::ANDROID_VERSION), value: r.clone(), link: false });
+    }
+    let summary = widgets::facts(c, t, f, m.dp(490.7), &facts, &tone);
+    out.push(Hit { rect: summary.rows[link], action: Action::Open(Screen::Specs) });
+    let mut specs = Vec::new();
+    if let Some(processor) = soc(l, i).map(str::to_string).or_else(|| i.cpu.as_ref().map(|cpu| fmt::cpu(l, cpu))) {
+        specs.push((l.pick(texts::specs::PROCESSOR), processor));
+    }
+    if let Some(ram) = i.ram_kib {
+        specs.push((l.pick(texts::specs::RAM), fmt::ram(ram)));
+    }
+    if let Some(design) = i.battery.as_ref().and_then(|b| b.design) {
+        specs.push((l.pick(texts::specs::BATTERY_CAPACITY), fmt::mah(design)));
+    }
+    if let Some(d) = i.screen {
+        specs.push((l.pick(texts::specs::SCREEN_SIZE), fmt::inches(d)));
+    }
+    if let Some(p) = i.panel {
+        specs.push((l.pick(texts::specs::RESOLUTION), fmt::panel(p)));
+    }
+    let y = widgets::spec_card(c, t, f, summary.bottom + m.card_gap, &fmt::model_lines(&i.model), &specs, &tone);
+    let links = widgets::list_toned(c, t, f, y + m.card_gap, &[Row::new(l.pick(texts::page::SPECS)), Row::new(l.pick(texts::page::LOGS))], &tone);
+    out.extend(hits(&links.rows, &[Action::Open(Screen::Specs), Action::Open(Screen::Logs)]));
+    (out, summary.rows[0].y, links.bottom)
+}
+
+/// The madrid About page, used by the four themes after the upstream one.
+fn about_madrid(cx: &Ctx) -> Frame {
     let (t, f, i, l) = (cx.t, cx.f, cx.info, cx.state.lang);
     let m = &t.m;
     let mut c = long_page(cx);

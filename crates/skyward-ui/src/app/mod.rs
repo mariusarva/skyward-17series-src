@@ -348,9 +348,10 @@ pub enum Action {
     Nothing,
     /// Draw the pages in this theme.
     Theme(crate::theme::Kind),
-    /// Move a quick tool up (-1) or down (+1) in the order the pages show
-    /// them.
-    MoveTool(crate::app::QuickTool, i8),
+    /// The grip beside a quick tool's switch: dragging it moves the tool.
+    DragTool(crate::app::QuickTool),
+    /// Put a quick tool at `usize` in the order the pages show them.
+    ToolMoveTo(crate::app::QuickTool, usize),
     /// The wallpaper behind the home page: 0 none, 1 ridge, 2 orbit, 3 dots.
     Wallpaper(u8),
     /// Draw the pages with this accent in place of the theme's own.
@@ -996,7 +997,20 @@ pub enum Effect {
     Merge,
 }
 
+/// A quick tool being dragged to a new place in the settings order: the
+/// tool, where the finger came down, its row's index and height, and the
+/// order as it stood when the drag began.
+#[derive(Clone)]
+pub(super) struct ToolDrag {
+    pub(super) tool: crate::app::QuickTool,
+    pub(super) from_y: f32,
+    pub(super) index: usize,
+    pub(super) row_h: f32,
+    pub(super) order: Vec<crate::app::QuickTool>,
+}
+
 enum Drag {
+    ToolDrag,
     Idle,
     /// Finger down and not yet past the touch slop. `edge` is set when the
     /// press began at a screen edge (true for the left one).
@@ -1721,6 +1735,8 @@ pub struct App {
     /// the part of the page it lies on as drawn and as drawn held down.
     row_press: Option<RowPress>,
     row_art: Option<(Canvas, Canvas)>,
+    /// The quick-tool row a finger is dragging to another place.
+    tool_drag: Option<ToolDrag>,
     /// How the page showed on the last frame, while it can be drawn so
     /// again: until it is rendered anew.
     shown: Option<View>,
@@ -1832,6 +1848,7 @@ impl App {
             morph: None,
             row_press: None,
             row_art: None,
+            tool_drag: None,
             shown: None,
             turn: None,
             layer: None,

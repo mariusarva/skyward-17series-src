@@ -106,12 +106,13 @@ impl App {
                     self.refresh();
                 }
             }
-            Action::MoveTool(tool, step) => {
+            Action::DragTool(_) => {}
+            Action::ToolMoveTo(tool, to) => {
                 let mut order = QuickTool::ordered(&self.state);
                 if let Some(at) = order.iter().position(|t| *t == tool) {
-                    let to = at as isize + step as isize;
-                    if to >= 0 && (to as usize) < order.len() {
-                        order.swap(at, to as usize);
+                    if to < order.len() && at != to {
+                        order.remove(at);
+                        order.insert(to, tool);
                         self.state.tools_order = order.iter().map(|t| t.name().to_string()).collect();
                         self.refresh();
                     }
@@ -1609,6 +1610,7 @@ mod quick_tools_tests {
     fn the_home_card_lists_the_tools_and_leaves_out_the_ones_turned_off() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
+        madrid(&mut app);
         app.state.wlan = Some(Wlan::default());
         app.state.dual_boot = true;
         app.refresh();
@@ -1670,44 +1672,58 @@ mod quick_tools_tests {
     }
 
     #[test]
-    fn the_arrows_move_a_tool_one_place_and_stop_at_the_ends() {
+    fn dragging_a_grip_moves_a_tool_and_a_tap_leaves_it_put() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::QuickTools, W, H, PPD);
         let first = QuickTool::ALL[0];
         let second = QuickTool::ALL[1];
         let last = QuickTool::ALL[23];
-        {
-            let hits = &app.frame(&f, &i).hits;
-            assert!(!hits.iter().any(|h| h.action == Action::MoveTool(first, -1)), "the first row has no up arrow");
-            assert!(!hits.iter().any(|h| h.action == Action::MoveTool(last, 1)), "the last row has no down arrow");
-        }
-        assert!(app.act(Action::MoveTool(first, -1), 0).is_empty());
-        assert!(app.state.tools_order.is_empty(), "the first row stays first");
-        assert!(app.act(Action::MoveTool(last, 1), 0).is_empty());
-        assert!(app.state.tools_order.is_empty(), "the last row stays last");
-        tap(&mut app, &f, &i, Action::MoveTool(first, 1));
-        assert_eq!(&QuickTool::ordered(&app.state)[..2], &[second, first]);
-        assert_eq!(app.state.tools_order.len(), 24);
-        tap(&mut app, &f, &i, Action::MoveTool(first, -1));
-        assert_eq!(&QuickTool::ordered(&app.state)[..2], &[first, second], "and back up again");
-        let hits = &app.frame(&f, &i).hits;
-        let ups = hits.iter().filter(|h| matches!(h.action, Action::MoveTool(_, -1))).count();
-        let downs = hits.iter().filter(|h| matches!(h.action, Action::MoveTool(_, 1))).count();
-        assert_eq!(ups, 23, "the first row has no up arrow");
-        assert_eq!(downs, 23, "the last row has no down arrow");
+        let hits = app.frame(&f, &i).hits.clone();
+        let grips: Vec<crate::geom::Rect> = hits
+            .iter()
+            .filter(|h| matches!(h.action, Action::DragTool(_)))
+            .map(|h| h.rect)
+            .collect();
         let switches: Vec<crate::geom::Rect> = hits
             .iter()
             .filter(|h| matches!(h.action, Action::Toggle(Switch::QuickTool(_))))
             .map(|h| h.rect)
             .collect();
-        assert_eq!(switches.len(), 24);
-        for hit in hits.iter().filter(|h| matches!(h.action, Action::MoveTool(..))) {
+        assert_eq!(grips.len(), 24, "one grip per tool");
+        assert_eq!(switches.len(), 24, "one switch per tool");
+        for g in &grips {
             for sw in &switches {
-                let (r, s2) = (hit.rect, *sw);
-                let overlap = r.x < s2.x + s2.w && s2.x < r.x + r.w && r.y < s2.y + s2.h && s2.y < r.y + r.h;
-                assert!(!overlap, "the arrows and the switch do not share a tap");
+                let overlap = g.x < sw.x + sw.w && sw.x < g.x + g.w && g.y < sw.y + sw.h && sw.y < g.y + g.h;
+                assert!(!overlap, "the grip and the switch do not share a tap");
             }
         }
+        let grip = hits.iter().find(|h| h.action == Action::DragTool(first)).unwrap().rect;
+        let (x, y) = (grip.x + grip.w / 2.0, grip.y + grip.h / 2.0);
+        let row_h = grip.h;
+        app.touch(Touch::Down(0, x, y), &f, 0);
+        app.touch(Touch::Up(0), &f, 100);
+        assert!(app.state.tools_order.is_empty(), "a tap on the grip does not reorder");
+        app.touch(Touch::Down(0, x, y), &f, 200);
+        app.touch(Touch::Move(0, x, y + row_h), &f, 300);
+        app.touch(Touch::Up(0), &f, 400);
+        assert_eq!(&QuickTool::ordered(&app.state)[..2], &[second, first]);
+        assert_eq!(app.state.tools_order.len(), 24, "the new order is recorded");
+        let grip = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::DragTool(first)).unwrap().rect;
+        let (x, y) = (grip.x + grip.w / 2.0, grip.y + grip.h / 2.0);
+        app.touch(Touch::Down(0, x, y), &f, 500);
+        app.touch(Touch::Move(0, x, y - grip.h), &f, 600);
+        app.touch(Touch::Up(0), &f, 700);
+        assert_eq!(&QuickTool::ordered(&app.state)[..2], &[first, second], "and back up again");
+        let grip = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::DragTool(last)).unwrap().rect;
+        let (x, y) = (grip.x + grip.w / 2.0, grip.y + grip.h / 2.0);
+        app.touch(Touch::Down(0, x, y), &f, 800);
+        app.touch(Touch::Move(0, x, y + grip.h * 8.0), &f, 900);
+        app.touch(Touch::Up(0), &f, 1000);
+        assert_eq!(QuickTool::ordered(&app.state)[23], last, "the last row stays last");
+        let kept = Settings::of(&app.state);
+        let mut into = State::default();
+        Settings::read(&kept.text()).unwrap().apply(&mut into);
+        assert_eq!(QuickTool::ordered(&into), QuickTool::ordered(&app.state));
     }
 
     #[test]

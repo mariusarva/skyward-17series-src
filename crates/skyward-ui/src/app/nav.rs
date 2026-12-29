@@ -17,6 +17,7 @@ impl App {
     }
 
     pub(super) fn push(&mut self, screen: Screen) {
+        self.tool_drag = None;
         self.stack.push((screen, 0.0, Focus::Unset));
         self.settle_page();
         self.refresh();

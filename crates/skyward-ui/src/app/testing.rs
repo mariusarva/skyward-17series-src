@@ -10,6 +10,14 @@ pub(super) const W: u32 = 1440;
 pub(super) const H: u32 = 3200;
 pub(super) const PPD: f32 = 3.5;
 
+/// Switches the app to one of the madrid card themes and redraws, so the
+/// layout tests that describe madrid keep describing madrid now the default
+/// theme draws the official upstream pages.
+pub(super) fn madrid(app: &mut App) {
+    app.state.theme = crate::theme::Kind::Obsidian;
+    app.refresh();
+}
+
 pub(super) fn fonts() -> Fonts {
     crate::font::bundled()
 }

@@ -495,9 +495,9 @@ const DAWN: Palette = Palette {
 /// The themes a phone may be given.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
-    /// The interface from before the themes arrived: light grey ground,
-    /// white cards, black text and the stock blue accent. The one a
-    /// recovery starts in.
+    /// The official upstream Skyward theme: light grey ground, white cards,
+    /// black text, the stock blue accent, the hero's moving light field and
+    /// the upstream home layout. The one a recovery starts in.
     #[default]
     Classic,
     /// Black ground, green accent: the one the recovery started in before.

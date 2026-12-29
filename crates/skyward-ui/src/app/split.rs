@@ -983,6 +983,7 @@ mod tests {
     fn tablet_volume_and_power_keys_navigate_sidebar_and_enter_detail() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, TW, TH, TPPD);
+        madrid(&mut app);
         let mut out = Canvas::new(TW, TH);
         app.compose(&mut out, &f, &i, "12:00", 0);
         assert!(!app.keys);
@@ -1094,6 +1095,7 @@ mod tests {
         // On a shorter landscape panel where Sidebar's last row (madrid 的 About)
         // falls below the viewport, stepping down Sidebar scrolls it into view.
         let mut short = App::new(Screen::Home, TW, 1400, TPPD);
+        madrid(&mut short);
         let mut short_out = Canvas::new(TW, 1400);
         short.compose(&mut short_out, &f, &i, "12:00", 0);
         for ms in 1..=30u64 {
@@ -1118,6 +1120,7 @@ mod tests {
     fn tablet_touchscreen_missing_and_empty_detail_pane_keys() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, TW, TH, TPPD);
+        madrid(&mut app);
         let mut out = Canvas::new(TW, TH);
         app.compose(&mut out, &f, &i, "12:00", 0);
 

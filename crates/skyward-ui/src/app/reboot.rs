@@ -271,6 +271,7 @@ mod tests {
     fn the_recovery_comes_up_from_fastboot_at_the_home_page() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Fastboot, W, H, PPD);
+        madrid(&mut app);
         app.frame(&f, &i);
         app.enter_recovery();
         assert_eq!(app.screen(), Screen::Home);

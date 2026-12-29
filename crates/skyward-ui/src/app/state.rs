@@ -734,6 +734,11 @@ impl Default for State {
 }
 
 impl State {
+    /// Whether the official upstream Skyward theme is showing, with its
+    /// home layout, About light field and settings list.
+    pub fn upstream_ui(&self) -> bool {
+        self.theme == crate::theme::Kind::Classic
+    }
     /// The backups found in internal storage: how many, and the bytes
     /// those that read take.
     pub fn storage_backups(&self) -> (usize, u64) {

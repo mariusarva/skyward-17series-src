@@ -1758,7 +1758,7 @@ other_root = "請先恢復另一個 Root 的原廠 boot，兩者不能共存。"
 
 [theme]
 original = "Original"
-original_note = "The default before the themes arrived: light grey ground, white cards, blue accent."
+original_note = "The R23 upstream Skyward theme: light grey ground, white cards, blue accent, dynamic hero glow and the upstream home layout."
 default = "Default"
 reset = "Restore default theme"
 obsidian = "曜石"
@@ -1798,6 +1798,6 @@ ask = "解除安裝「{name}」？它的資料一併刪除。"
 waiting = "正在讀取應用程式…"
 
 [quick_tools]
-order_note = "Use the arrows on the right to change the order, and tap a switch to choose whether it shows on the home page."
+order_note = "Drag the handle on the right to change the order, and tap a switch to choose whether it shows on the home page."
 note = "Turned off tools stay off the home page's card. Tap a switch to bring one back."
 empty = "All quick tools are hidden. Turn them back on under Settings, Quick tools."
