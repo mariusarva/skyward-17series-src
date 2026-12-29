@@ -1355,7 +1355,7 @@ pub fn theme(cx: &Ctx) -> Frame {
     let kinds = crate::theme::Kind::ALL;
     let gap = m.dp(12.0);
     let w = (m.w as f32 - m.margin * 2.0 - gap) / 2.0;
-    let h = m.dp(140.0);
+    let h = m.dp(116.0);
     for (i, kind) in kinds.iter().enumerate() {
         let x = m.margin + (i % 2) as f32 * (w + gap);
         let y = top + (i / 2) as f32 * (h + gap);
@@ -1398,13 +1398,6 @@ pub fn theme(cx: &Ctx) -> Frame {
         }
         let name = theme_name(l, *kind);
         c.text_top(&f.heading, name, x + m.dp(14.0), y + m.dp(82.0), m.row_title_px, pal.text, Some(w - m.dp(28.0)));
-        let note = match kind {
-            crate::theme::Kind::OriginalLight => texts::theme::ORIGINAL_LIGHT_NOTE,
-            crate::theme::Kind::OriginalDark => texts::theme::ORIGINAL_DARK_NOTE,
-            crate::theme::Kind::MadridLight => texts::theme::MADRID_LIGHT_NOTE,
-            crate::theme::Kind::MadridDark => texts::theme::MADRID_DARK_NOTE,
-        };
-        c.text_top(&f.body, l.pick(note), x + m.dp(14.0), y + m.dp(104.0), m.sub_px, pal.subtitle, Some(w - m.dp(28.0)));
         if s.theme == *kind {
             c.stroke_round_rect(x + m.dp(1.0), y + m.dp(1.0), w - m.dp(2.0), h - m.dp(2.0), m.dp(21.0), m.dp(2.0), pal.accent);
         }

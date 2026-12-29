@@ -3213,7 +3213,7 @@ pub fn theme_picker(c: &mut Canvas, t: &Theme, f: &Fonts, l: Lang, top: f32) -> 
     let label_px = m.dp(15.9);
     let (ink_top, ink_bottom) = f.heading.ink(label_px);
     let caption_base = top + slot_w + m.dp(11.0) - ink_top;
-    let bottom = caption_base + ink_bottom;
+    let bottom = caption_base + ink_bottom + m.dp(8.0);
     let mut rects = Vec::new();
     let modes = [(texts::settings::LIGHT_MODE, false), (texts::settings::DARK_MODE, true)];
     for (i, (label, dark)) in modes.map(|(label, dark)| (l.pick(label), dark)).into_iter().enumerate() {
