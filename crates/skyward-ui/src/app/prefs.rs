@@ -603,12 +603,12 @@ mod tests {
         let mut app = App::new(Screen::Settings, W, H, PPD);
         // madrid 的主题预览在 Theme 页，设置页只有进入它的行。
         tap(&mut app, &f, &i, Action::Open(Screen::Theme));
-        tap(&mut app, &f, &i, Action::Theme(crate::theme::Kind::Dawn));
-        assert_eq!(app.state.theme, crate::theme::Kind::Dawn);
+        tap(&mut app, &f, &i, Action::Theme(crate::theme::Kind::MadridLight));
+        assert_eq!(app.state.theme, crate::theme::Kind::MadridLight);
         assert!(!app.state.dark);
         assert!(!app.theme().dark);
-        tap(&mut app, &f, &i, Action::Theme(crate::theme::Kind::Obsidian));
-        assert_eq!(app.state.theme, crate::theme::Kind::Obsidian);
+        tap(&mut app, &f, &i, Action::Theme(crate::theme::Kind::MadridDark));
+        assert_eq!(app.state.theme, crate::theme::Kind::MadridDark);
         assert!(app.state.dark);
         assert!(app.theme().dark);
     }

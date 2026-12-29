@@ -783,7 +783,7 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, TW, TH, TPPD);
         // 暗色底上压暗看不出差：像素对比用 Dawn。
-        app.state.theme = crate::theme::Kind::Dawn;
+        app.state.theme = crate::theme::Kind::MadridLight;
         app.state.dark = false;
         app.set_screen_corners(65.0);
         let mut out = Canvas::new(TW, TH);
@@ -831,7 +831,7 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, TW, TH, TPPD);
         // bg - 100 的压暗判断要亮底：像素对比用 Dawn。
-        app.state.theme = crate::theme::Kind::Dawn;
+        app.state.theme = crate::theme::Kind::MadridLight;
         let mut out = Canvas::new(TW, TH);
         app.compose(&mut out, &f, &i, "12:00", 0);
 
@@ -1175,7 +1175,7 @@ mod tests {
     fn tablet_entering_split_view_from_decrypt_slides_fullscreen_page_off() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Decrypt, TW, TH, TPPD);
-        app.state.theme = crate::theme::Kind::Dawn;
+        app.state.theme = crate::theme::Kind::MadridLight;
         app.state.dark = false;
         app.set_screen_corners(65.0);
         let mut out = Canvas::new(TW, TH);

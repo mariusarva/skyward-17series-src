@@ -14,7 +14,7 @@ pub(super) const PPD: f32 = 3.5;
 /// layout tests that describe madrid keep describing madrid now the default
 /// theme draws the official upstream pages.
 pub(super) fn madrid(app: &mut App) {
-    app.state.theme = crate::theme::Kind::Obsidian;
+    app.state.theme = crate::theme::Kind::MadridDark;
     app.refresh();
 }
 

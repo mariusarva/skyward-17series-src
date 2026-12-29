@@ -1979,14 +1979,14 @@ impl App {
         if self.state.follow_system
             && let Some(dark) = self.state.system_dark
         {
-            return if dark { crate::theme::Kind::Obsidian } else { crate::theme::Kind::Dawn };
+            return self.state.theme.with_dark(dark);
         }
         if self.state.night_theme {
             let hour: u32 = crate::fmt::clock(self.state.now, self.state.zone())
                 .get(..2)
                 .and_then(|hour| hour.parse().ok())
                 .unwrap_or(12);
-            return if (7..19).contains(&hour) { crate::theme::Kind::Dawn } else { crate::theme::Kind::Obsidian };
+            return self.state.theme.with_dark(!(7..19).contains(&hour));
         }
         self.state.theme
     }

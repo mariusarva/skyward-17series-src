@@ -898,6 +898,8 @@ mod tests {
         assert!(fr.fold.is_none(), "madrid 首页没有折叠栏");
         assert!(!fr.hits.iter().any(|h| h.action == Action::Open(Screen::Search)), "madrid 首页没有搜索栏");
         assert!(fr.hits.iter().any(|h| h.action == Action::Open(Screen::DataApps)), "madrid 快捷工具还在");
+        use crate::theme::Kind;
+        assert!(!Kind::MadridLight.upstream() && !Kind::MadridDark.upstream());
         let mut ma = App::new(Screen::About, W, H, PPD);
         madrid(&mut ma);
         assert!(ma.frame(&f, &i).hero.is_none(), "madrid About 没有光场");

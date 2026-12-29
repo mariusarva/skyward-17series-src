@@ -1073,8 +1073,8 @@ fn settings_upstream(cx: &Ctx) -> Frame {
     let top = t.m.content_top;
     let themes = widgets::theme_picker(&mut c, t, f, l, top + t.m.dp(8.9));
     out.extend(hits(&themes.rows, &[
-        Action::Theme(crate::theme::Kind::Classic),
-        Action::Theme(crate::theme::Kind::Obsidian),
+        Action::Theme(crate::theme::Kind::OriginalLight),
+        Action::Theme(crate::theme::Kind::OriginalDark),
     ]));
     let now = theme_name(l, s.theme);
     let shown_tools = QuickTool::ALL.iter().filter(|tool| quick_tool_shown(s, **tool)).count();
@@ -1368,7 +1368,7 @@ pub fn theme(cx: &Ctx) -> Frame {
         let (px, py) = (x + m.dp(10.0), y + m.dp(10.0));
         let (pw, ph) = (w - m.dp(20.0), m.dp(64.0));
         c.fill_round_rect(px, py, pw, ph, m.dp(12.0), pal.bg);
-        if *kind == crate::theme::Kind::Classic {
+        if kind.upstream() {
             // Upstream home in miniature: title, search bar, device card and
             // grouped list rows.
             c.fill_round_rect(px + m.dp(9.0), py + m.dp(7.0), pw * 0.34, m.dp(5.5), m.dp(2.5), pal.text);
@@ -1399,11 +1399,10 @@ pub fn theme(cx: &Ctx) -> Frame {
         let name = theme_name(l, *kind);
         c.text_top(&f.heading, name, x + m.dp(14.0), y + m.dp(82.0), m.row_title_px, pal.text, Some(w - m.dp(28.0)));
         let note = match kind {
-            crate::theme::Kind::Classic => texts::theme::ORIGINAL_NOTE,
-            crate::theme::Kind::Obsidian => texts::theme::OBSIDIAN_NOTE,
-            crate::theme::Kind::Graphite => texts::theme::GRAPHITE_NOTE,
-            crate::theme::Kind::Midnight => texts::theme::MIDNIGHT_NOTE,
-            crate::theme::Kind::Dawn => texts::theme::DAWN_NOTE,
+            crate::theme::Kind::OriginalLight => texts::theme::ORIGINAL_LIGHT_NOTE,
+            crate::theme::Kind::OriginalDark => texts::theme::ORIGINAL_DARK_NOTE,
+            crate::theme::Kind::MadridLight => texts::theme::MADRID_LIGHT_NOTE,
+            crate::theme::Kind::MadridDark => texts::theme::MADRID_DARK_NOTE,
         };
         c.text_top(&f.body, l.pick(note), x + m.dp(14.0), y + m.dp(104.0), m.sub_px, pal.subtitle, Some(w - m.dp(28.0)));
         if s.theme == *kind {
@@ -1599,11 +1598,10 @@ pub fn quick_tools_page(cx: &Ctx) -> Frame {
 /// What a theme is called in `l`.
 fn theme_name(l: Lang, kind: crate::theme::Kind) -> &'static str {
     l.pick(match kind {
-        crate::theme::Kind::Classic => texts::theme::ORIGINAL,
-        crate::theme::Kind::Obsidian => texts::theme::OBSIDIAN,
-        crate::theme::Kind::Graphite => texts::theme::GRAPHITE,
-        crate::theme::Kind::Midnight => texts::theme::MIDNIGHT,
-        crate::theme::Kind::Dawn => texts::theme::DAWN,
+        crate::theme::Kind::OriginalLight => texts::theme::ORIGINAL_LIGHT,
+        crate::theme::Kind::OriginalDark => texts::theme::ORIGINAL_DARK,
+        crate::theme::Kind::MadridLight => texts::theme::MADRID_LIGHT,
+        crate::theme::Kind::MadridDark => texts::theme::MADRID_DARK,
     })
 }
 

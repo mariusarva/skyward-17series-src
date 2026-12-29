@@ -180,11 +180,11 @@ pub struct Theme {
 impl Theme {
     /// `px_per_dp` is the panel density over 160, e.g. 3.0 at 480 dpi.
     pub fn light(w: u32, h: u32, px_per_dp: f32) -> Self {
-        Theme::of(Kind::Classic, w, h, px_per_dp)
+        Theme::of(Kind::OriginalLight, w, h, px_per_dp)
     }
 
     pub fn dark(w: u32, h: u32, px_per_dp: f32) -> Self {
-        Theme::of(Kind::Obsidian, w, h, px_per_dp)
+        Theme::of(Kind::OriginalDark, w, h, px_per_dp)
     }
 
     /// The theme `kind` draws itself with, at this panel's size.
@@ -455,90 +455,88 @@ const OBSIDIAN: Palette = Palette {
     ..DARK
 };
 
-/// The same ground a step lighter, with a blue accent.
-const GRAPHITE: Palette = Palette {
-    bg: Rgba::rgb(16, 16, 18),
-    card: Rgba::rgb(30, 30, 33),
-    text: Rgba::rgb(236, 237, 240),
-    subtitle: Rgba::rgb(132, 134, 142),
-    accent: Rgba::rgb(91, 141, 239),
-    track: Rgba::rgb(44, 44, 48),
-    switch_off: Rgba::rgb(56, 56, 60),
-    search: Rgba::rgb(30, 30, 33),
-    round: Rgba::rgb(44, 44, 47),
-    popup: Rgba::rgb(44, 44, 47),
-    updown: Rgba::rgb(56, 56, 60),
-    ..DARK
-};
-
-/// Black ground warmed toward brown, with an orange accent.
-const MIDNIGHT: Palette = Palette {
-    card: Rgba::rgb(24, 22, 20),
-    text: Rgba::rgb(245, 240, 235),
-    subtitle: Rgba::rgb(150, 142, 134),
-    accent: Rgba::rgb(255, 138, 61),
-    track: Rgba::rgb(44, 40, 36),
-    switch_off: Rgba::rgb(56, 52, 46),
-    search: Rgba::rgb(24, 22, 20),
-    round: Rgba::rgb(42, 38, 34),
-    popup: Rgba::rgb(42, 38, 34),
-    updown: Rgba::rgb(54, 50, 44),
-    ..DARK
-};
-
 /// A light ground with an indigo accent, for reading in daylight.
 const DAWN: Palette = Palette {
     accent: Rgba::rgb(76, 111, 255),
     ..LIGHT
 };
 
-/// The themes a phone may be given.
+/// The themes a phone may be given: two interfaces (the official R23 upstream
+/// UI and the madrid card UI), each in a light and a dark colour scheme.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
     /// The official upstream Skyward theme: light grey ground, white cards,
     /// black text, the stock blue accent, the hero's moving light field and
     /// the upstream home layout. The one a recovery starts in.
     #[default]
-    Classic,
-    /// Black ground, green accent: the one the recovery started in before.
-    Obsidian,
-    Graphite,
-    Midnight,
-    Dawn,
+    OriginalLight,
+    /// The official upstream Skyward UI on black ground, with the stock dark
+    /// blue accent and the upstream light field behind the About page.
+    OriginalDark,
+    /// The madrid card UI on a light grey ground with an indigo accent.
+    MadridLight,
+    /// The madrid card UI on black ground with a green accent.
+    MadridDark,
 }
 
 impl Kind {
-    /// Every theme, in the order the settings page lists them.
-    pub const ALL: [Kind; 5] = [Kind::Classic, Kind::Obsidian, Kind::Graphite, Kind::Midnight, Kind::Dawn];
+    /// Every theme, in the order the settings page lists them: two interfaces
+    /// (original upstream, madrid cards) times light and dark.
+    pub const ALL: [Kind; 4] = [Kind::OriginalLight, Kind::OriginalDark, Kind::MadridLight, Kind::MadridDark];
 
     /// The name the settings keep it by, and the one the packer writes.
     pub fn name(self) -> &'static str {
         match self {
-            Kind::Classic => "classic",
-            Kind::Obsidian => "obsidian",
-            Kind::Graphite => "graphite",
-            Kind::Midnight => "midnight",
-            Kind::Dawn => "dawn",
+            Kind::OriginalLight => "original_light",
+            Kind::OriginalDark => "original_dark",
+            Kind::MadridLight => "madrid_light",
+            Kind::MadridDark => "madrid_dark",
         }
     }
 
     /// The theme a settings file names, where it names one this build has.
+    /// Names written by earlier builds are mapped onto the theme they meant,
+    /// so a settings file kept across an update still finds its colours.
     pub fn from_name(name: &str) -> Option<Kind> {
-        Kind::ALL.into_iter().find(|kind| kind.name() == name)
+        if let Some(kind) = Kind::ALL.into_iter().find(|kind| kind.name() == name) {
+            return Some(kind);
+        }
+        match name {
+            "classic" => Some(Kind::OriginalLight),
+            "obsidian" | "graphite" | "midnight" => Some(Kind::MadridDark),
+            "dawn" => Some(Kind::MadridLight),
+            _ => None,
+        }
     }
 
     /// Whether its ground is dark, which the pages and the panel both ask.
     pub fn dark(self) -> bool {
-        !matches!(self, Kind::Dawn | Kind::Classic)
+        matches!(self, Kind::OriginalDark | Kind::MadridDark)
+    }
+
+    /// Whether it draws the official R23 upstream UI rather than madrid's
+    /// cards.
+    pub fn upstream(self) -> bool {
+        matches!(self, Kind::OriginalLight | Kind::OriginalDark)
+    }
+
+    /// This theme's interface in the given light or dark scheme.
+    pub fn with_dark(self, dark: bool) -> Kind {
+        if self.upstream() {
+            if dark { Kind::OriginalDark } else { Kind::OriginalLight }
+        } else if dark {
+            Kind::MadridDark
+        } else {
+            Kind::MadridLight
+        }
     }
 
     pub fn palette(self) -> &'static Palette {
         match self {
-            Kind::Classic => &LIGHT,
-            Kind::Obsidian => &OBSIDIAN,
-            Kind::Graphite => &GRAPHITE,
-            Kind::Midnight => &MIDNIGHT,
-            Kind::Dawn => &DAWN,
+            Kind::OriginalLight => &LIGHT,
+            Kind::OriginalDark => &DARK,
+            Kind::MadridLight => &DAWN,
+            Kind::MadridDark => &OBSIDIAN,
         }
     }
 

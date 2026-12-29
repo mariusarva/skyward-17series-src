@@ -979,7 +979,7 @@ mod tests {
 
         // `<`: a disc behind it, the `<` lighter on it.
         let mut app = opened(Screen::Mount, &f, &i);
-        app.state.theme = crate::theme::Kind::Dawn;
+        app.state.theme = crate::theme::Kind::MadridLight;
         let t = app.theme();
         let (cx, cy, r) = widgets::back_disc(&t);
         let (bx, by) = widgets::back_rect(&t).centre();
@@ -1002,7 +1002,7 @@ mod tests {
 
         // The search page's round button.
         let mut app = App::new(Screen::Search, W, H, PPD);
-        app.state.theme = crate::theme::Kind::Dawn;
+        app.state.theme = crate::theme::Kind::MadridLight;
         app.frame(&f, &i);
         let (_, button) = widgets::search_layout(&t);
         let (x, y) = button.centre();

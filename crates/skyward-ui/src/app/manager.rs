@@ -1497,7 +1497,7 @@ mod tests {
     fn the_path_goes_up_from_its_capsules_even_held_under_the_bar() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Files, W, H, PPD);
-        app.state.theme = crate::theme::Kind::Dawn;
+        app.state.theme = crate::theme::Kind::MadridLight;
         let many = Vec::from_fn(200, |k| entry(&format!("lib{k:03}.so"), FileKind::File));
         app.set_files("/system/lib64".into(), Ok(many), LISTED);
         assert_eq!(tap(&mut app, &f, &i, Action::OpenAncestor(1)), vec![Effect::ReadDir("/system".into())]);

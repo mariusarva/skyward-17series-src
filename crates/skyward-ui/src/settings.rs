@@ -536,7 +536,7 @@ mod tests {
         assert_eq!(state.brightness, 0.1, "a tenth of the panel's normal maximum");
         // 旧文件没写 theme / accent：madrid 按 light 的 Dawn 与默认 Accent::Theme 补齐。
         let mut want = kept.clone();
-        want.theme = "classic".into();
+        want.theme = "original_light".into();
         want.accent = "theme".into();
         assert_eq!(Settings::of(&state), want, "which the file holds as it was read");
         let place = slider_place(state.brightness);

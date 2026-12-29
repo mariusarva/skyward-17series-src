@@ -170,7 +170,7 @@ impl App {
             // leaving the ways the theme was chosen for it.
             Action::Toggle(Switch::Dark) => {
                 let dark = !self.theme_kind().dark();
-                self.state.theme = if dark { crate::theme::Kind::Obsidian } else { crate::theme::Kind::Dawn };
+                self.state.theme = self.state.theme.with_dark(dark);
                 self.state.follow_system = false;
                 self.state.night_theme = false;
                 self.state.dark = dark;
@@ -1815,24 +1815,28 @@ mod quick_tools_tests {
     #[test]
     fn the_default_theme_is_the_original_one_and_one_tap_brings_it_back() {
         use crate::theme::Kind;
-        assert_eq!(Kind::default(), Kind::Classic);
-        assert_eq!(Kind::ALL[0], Kind::Classic);
-        assert_eq!(Kind::ALL.len(), 5);
-        assert_eq!(State::default().theme, Kind::Classic);
-        assert!(!Kind::Classic.dark());
-        assert_eq!(Kind::Classic.palette().accent, crate::color::Rgba::rgb(74, 128, 247));
+        assert_eq!(Kind::default(), Kind::OriginalLight);
+        assert_eq!(Kind::ALL[0], Kind::OriginalLight);
+        assert_eq!(Kind::ALL.len(), 4);
+        assert_eq!(State::default().theme, Kind::OriginalLight);
+        assert!(!Kind::OriginalLight.dark());
+        assert_eq!(Kind::OriginalLight.palette().accent, crate::color::Rgba::rgb(74, 128, 247));
+        assert!(Kind::OriginalDark.dark());
+        assert_eq!(Kind::OriginalDark.palette().accent, crate::color::Rgba::rgb(84, 136, 248));
+        assert!(!Kind::MadridLight.dark());
+        assert!(Kind::MadridDark.dark());
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Theme, W, H, PPD);
         let restore = Action::Theme(Kind::default());
         let rows = app.frame(&f, &i).hits.iter().filter(|hit| hit.action == restore).count();
         assert!(rows >= 2, "the default card and the restore row both lead back to it");
-        tap(&mut app, &f, &i, Action::Theme(Kind::Midnight));
+        tap(&mut app, &f, &i, Action::Theme(Kind::MadridDark));
         tap(&mut app, &f, &i, Action::Accent(crate::theme::Accent::Purple));
         app.state.follow_system = true;
         app.state.night_theme = true;
-        assert_eq!(app.state.theme, Kind::Midnight);
+        assert_eq!(app.state.theme, Kind::MadridDark);
         tap(&mut app, &f, &i, restore);
-        assert_eq!(app.state.theme, Kind::Classic);
+        assert_eq!(app.state.theme, Kind::OriginalLight);
         assert_eq!(app.state.accent, crate::theme::Accent::Theme);
         assert!(!app.state.follow_system);
         assert!(!app.state.night_theme);
@@ -1840,23 +1844,44 @@ mod quick_tools_tests {
     }
 
     #[test]
-    fn the_theme_page_shows_all_five_cards_and_the_restore_row() {
+    fn the_theme_page_shows_all_four_cards_and_the_restore_row() {
         use crate::theme::Kind;
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Theme, W, H, PPD);
-        let hits = &app.frame(&f, &i).hits;
+        let frame = app.frame(&f, &i);
+        let hits = &frame.hits;
+        let mut cards = 0;
         for kind in Kind::ALL {
             let want = if kind == Kind::default() { 2 } else { 1 };
-            assert_eq!(
-                hits.iter().filter(|hit| hit.action == Action::Theme(kind)).count(),
-                want,
-                "{kind:?} has its card"
-            );
+            let got = hits.iter().filter(|hit| hit.action == Action::Theme(kind)).count();
+            assert_eq!(got, want, "{kind:?} has its card");
+            cards += if kind == Kind::default() { got - 1 } else { got };
         }
+        assert_eq!(cards, 4, "four theme cards on the page");
         assert_eq!(
             hits.iter().filter(|hit| hit.action == Action::Theme(Kind::default())).count(),
             2,
             "the default card and the restore row both lead back to it"
         );
+    }
+
+    #[test]
+    fn theme_names_round_trip_and_earlier_names_still_find_their_theme() {
+        use crate::theme::Kind;
+        for kind in Kind::ALL {
+            assert_eq!(Kind::from_name(kind.name()), Some(kind), "{kind:?}");
+        }
+        assert_eq!(Kind::from_name("classic"), Some(Kind::OriginalLight));
+        assert_eq!(Kind::from_name("obsidian"), Some(Kind::MadridDark));
+        assert_eq!(Kind::from_name("graphite"), Some(Kind::MadridDark));
+        assert_eq!(Kind::from_name("midnight"), Some(Kind::MadridDark));
+        assert_eq!(Kind::from_name("dawn"), Some(Kind::MadridLight));
+        assert_eq!(Kind::from_name("nope"), None);
+        assert_eq!(Kind::OriginalLight.with_dark(true), Kind::OriginalDark);
+        assert_eq!(Kind::OriginalDark.with_dark(false), Kind::OriginalLight);
+        assert_eq!(Kind::MadridLight.with_dark(true), Kind::MadridDark);
+        assert_eq!(Kind::MadridDark.with_dark(false), Kind::MadridLight);
+        assert!(Kind::OriginalLight.upstream() && Kind::OriginalDark.upstream());
+        assert!(!Kind::MadridLight.upstream() && !Kind::MadridDark.upstream());
     }
 }
