@@ -180,7 +180,7 @@ pub struct Theme {
 impl Theme {
     /// `px_per_dp` is the panel density over 160, e.g. 3.0 at 480 dpi.
     pub fn light(w: u32, h: u32, px_per_dp: f32) -> Self {
-        Theme::of(Kind::Dawn, w, h, px_per_dp)
+        Theme::of(Kind::Classic, w, h, px_per_dp)
     }
 
     pub fn dark(w: u32, h: u32, px_per_dp: f32) -> Self {
@@ -495,8 +495,12 @@ const DAWN: Palette = Palette {
 /// The themes a phone may be given.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
-    /// Black ground, green accent: the one the recovery starts in.
+    /// The interface from before the themes arrived: light grey ground,
+    /// white cards, black text and the stock blue accent. The one a
+    /// recovery starts in.
     #[default]
+    Classic,
+    /// Black ground, green accent: the one the recovery started in before.
     Obsidian,
     Graphite,
     Midnight,
@@ -505,11 +509,12 @@ pub enum Kind {
 
 impl Kind {
     /// Every theme, in the order the settings page lists them.
-    pub const ALL: [Kind; 4] = [Kind::Obsidian, Kind::Graphite, Kind::Midnight, Kind::Dawn];
+    pub const ALL: [Kind; 5] = [Kind::Classic, Kind::Obsidian, Kind::Graphite, Kind::Midnight, Kind::Dawn];
 
     /// The name the settings keep it by, and the one the packer writes.
     pub fn name(self) -> &'static str {
         match self {
+            Kind::Classic => "classic",
             Kind::Obsidian => "obsidian",
             Kind::Graphite => "graphite",
             Kind::Midnight => "midnight",
@@ -524,11 +529,12 @@ impl Kind {
 
     /// Whether its ground is dark, which the pages and the panel both ask.
     pub fn dark(self) -> bool {
-        !matches!(self, Kind::Dawn)
+        !matches!(self, Kind::Dawn | Kind::Classic)
     }
 
     pub fn palette(self) -> &'static Palette {
         match self {
+            Kind::Classic => &LIGHT,
             Kind::Obsidian => &OBSIDIAN,
             Kind::Graphite => &GRAPHITE,
             Kind::Midnight => &MIDNIGHT,

@@ -58,6 +58,11 @@ pub struct Settings {
     /// gives them; none for all of them shown.
     #[serde(default)]
     pub tools_hidden: Vec<String>,
+    /// The quick tools in the order the pages show them, by the name
+    /// [`crate::app::QuickTool::name`] gives them; empty for their own
+    /// order.
+    #[serde(default)]
+    pub tools_order: Vec<String>,
     /// The screen's brightness, as a share of the panel's normal maximum:
     /// the light itself, wherever the slider's scale has it.
     pub brightness: f32,
@@ -186,6 +191,7 @@ impl Settings {
             night_theme: state.night_theme,
             wallpaper: state.wallpaper,
             tools_hidden: state.tools_hidden.clone(),
+            tools_order: state.tools_order.clone(),
             brightness: state.brightness,
             screen_off: SCREEN_OFF[state.screen_off].map_or(0, |ms| ms / 1000),
             follow_system_time_zone: state.follow_system_zone,
@@ -252,8 +258,7 @@ impl Settings {
         }
         // A file written before the themes existed names none, so it keeps
         // the one of the two it could have said.
-        state.theme = crate::theme::Kind::from_name(&self.theme)
-            .unwrap_or(if self.dark { crate::theme::Kind::Obsidian } else { crate::theme::Kind::Dawn });
+        state.theme = crate::theme::Kind::from_name(&self.theme).unwrap_or_default();
         state.dark = state.theme.dark();
         state.follow_system = self.follow_system;
         state.accent = crate::theme::Accent::from_name(&self.accent).unwrap_or_default();
@@ -261,6 +266,12 @@ impl Settings {
           state.wallpaper = self.wallpaper.min(3);
         state.tools_hidden = self
             .tools_hidden
+            .iter()
+            .filter_map(|name| crate::app::QuickTool::named(name))
+            .map(|tool| tool.name().to_string())
+            .collect();
+        state.tools_order = self
+            .tools_order
             .iter()
             .filter_map(|name| crate::app::QuickTool::named(name))
             .map(|tool| tool.name().to_string())
@@ -447,7 +458,6 @@ mod tests {
         let state = State {
             lang: Lang::En,
             language_chosen: true,
-            dark: true,
             brightness: 0.7,
             screen_off: 6,
             follow_system_zone: false,
@@ -508,8 +518,8 @@ mod tests {
         let kept = Settings::read(r#"{ "dark": true, "backup": { "compress": true }, "colour": "blue" }"#).unwrap();
         let mut state = State::default();
         kept.apply(&mut state);
-        assert!(state.dark && state.compress);
-        assert_eq!(Settings::of(&state), Settings { dark: true, backup: Backup { compress: true, ..Backup::default() }, ..Settings::default() });
+        assert!(!state.dark && state.compress, "no theme named: the original light theme");
+        assert_eq!(Settings::of(&state), Settings { backup: Backup { compress: true, ..Backup::default() }, ..Settings::default() });
         assert!(!state.language_chosen);
         let earlier = Settings::read(r#"{ "logs": { "kinds": ["kernel"], "to": "storage" } }"#).unwrap();
         let mut state = State::default();
@@ -526,7 +536,7 @@ mod tests {
         assert_eq!(state.brightness, 0.1, "a tenth of the panel's normal maximum");
         // 旧文件没写 theme / accent：madrid 按 light 的 Dawn 与默认 Accent::Theme 补齐。
         let mut want = kept.clone();
-        want.theme = "dawn".into();
+        want.theme = "classic".into();
         want.accent = "theme".into();
         assert_eq!(Settings::of(&state), want, "which the file holds as it was read");
         let place = slider_place(state.brightness);

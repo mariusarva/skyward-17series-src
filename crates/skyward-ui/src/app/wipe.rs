@@ -617,14 +617,14 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
         let to_the_log = |app: &mut App| app.frame(&f, &i).hits.iter().filter(|h| h.action == Action::Open(Screen::Logs)).count();
-        assert_eq!(to_the_log(&mut app), 0);
+        assert_eq!(to_the_log(&mut app), 1, "the quick tool alone leads to the log");
         app.started_without(Missing::Vibration);
         app.started_without(Missing::Details);
         app.started_without(Missing::Details);
-        assert_eq!(to_the_log(&mut app), 2, "each is told once, with the way to the log");
+        assert_eq!(to_the_log(&mut app), 3, "each is told once, with the way to the log");
         app.came(Missing::Details);
         assert_eq!(app.state.missing, [Missing::Vibration]);
-        assert_eq!(to_the_log(&mut app), 1);
+        assert_eq!(to_the_log(&mut app), 2);
     }
 
     #[test]

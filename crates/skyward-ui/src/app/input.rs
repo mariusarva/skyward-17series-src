@@ -941,7 +941,8 @@ mod tests {
         assert!(!app.state.vibrate, "the tap worked the switch");
         app.compose(&mut c, &f, &i, "12:00", 1040);
         let held = grey_at(&c, x, y);
-        assert!(held > t.pal.card.r, "held from the lift: {held}");
+        // The original light theme holds a white card down to a darker grey.
+        assert!(held < t.pal.card.r, "held from the lift: {held}");
         app.tick(1040 + QUICK_TAP_MS + 1000);
         assert!(app.row_press.is_none(), "and let go once faded");
         app.compose(&mut c, &f, &i, "12:00", 2200);

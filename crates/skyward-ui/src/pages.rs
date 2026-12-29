@@ -679,42 +679,18 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
 
     // ===== tools, a quiet 2-column grid inside one card =====
     let mut tools: Vec<(QuickTool, String, Icon, Option<String>, Action, Rgba)> = Vec::new();
-    if let Some(wl) = &cx.state.wlan {
-        tools.push((
-            QuickTool::Wlan,
-            l.pick(texts::page::WLAN).to_string(),
-            Icon::Wlan,
-            Some(fmt::wlan_value(l, wl).to_string()),
-            Action::Open(Screen::Wlan),
-            accent,
-        ));
+    for tool in QuickTool::ordered(&cx.state) {
+        if !quick_tool_shown(&cx.state, tool) {
+            continue;
+        }
+        let (tint, icon) = quick_tool_mark(tool);
+        let value = match tool {
+            QuickTool::Wlan => cx.state.wlan.as_ref().map(|wl| fmt::wlan_value(l, wl).to_string()),
+            QuickTool::Decrypt => Some(fmt::data(l, &cx.state.data).to_string()),
+            _ => None,
+        };
+        tools.push((tool, quick_tool_title(tool, l).to_string(), icon, value, Action::Open(tool.screen()), tint));
     }
-    if cx.state.offers(Screen::Systems) {
-        // The title alone: the systems' names beside it squeezed it to one
-        // letter with an ellipsis.
-        tools.push((
-            QuickTool::DualBoot,
-            l.pick(texts::page::DUAL_BOOT).to_string(),
-            Icon::Systems,
-            None,
-            Action::Open(Screen::Systems),
-            accent,
-        ));
-    }
-    tools.push((QuickTool::Mount, l.pick(texts::page::MOUNT).to_string(), Icon::Mount, None, Action::Open(Screen::Mount), t.pal.subtitle));
-    tools.push((
-        QuickTool::Decrypt,
-        l.pick(texts::page::DECRYPT).to_string(),
-        Icon::Lock,
-        Some(fmt::data(l, &cx.state.data).to_string()),
-        Action::Open(Screen::Decrypt),
-        accent,
-    ));
-    tools.push((QuickTool::Advanced, l.pick(texts::page::ADVANCED).to_string(), Icon::More, None, Action::Open(Screen::Advanced), t.pal.subtitle));
-    tools.push((QuickTool::Settings, l.pick(texts::page::SETTINGS).to_string(), Icon::Gear, None, Action::Open(Screen::Settings), t.pal.subtitle));
-    tools.push((QuickTool::Wipe, l.pick(texts::page::WIPE).to_string(), Icon::Wipe, None, Action::Open(Screen::Wipe), t.pal.danger));
-    // r13 数据分区应用页: 进入 DataApps 的入口(ours 保留)
-    tools.push((QuickTool::DataApps, l.pick(texts::dataapps::TITLE).to_string(), Icon::Install, None, Action::Open(Screen::DataApps), t.pal.subtitle));
     // The tools turned off in the settings stay off this card.
     tools.retain(|(tool, ..)| !cx.state.tools_hidden.iter().any(|hidden| hidden == tool.name()));
 
@@ -1162,6 +1138,7 @@ pub fn theme(cx: &Ctx) -> Frame {
         let name = theme_name(l, *kind);
         c.text_top(&f.heading, name, x + m.dp(14.0), y + m.dp(82.0), m.row_title_px, pal.text, Some(w - m.dp(28.0)));
         let note = match kind {
+            crate::theme::Kind::Classic => texts::theme::ORIGINAL_NOTE,
             crate::theme::Kind::Obsidian => texts::theme::OBSIDIAN_NOTE,
             crate::theme::Kind::Graphite => texts::theme::GRAPHITE_NOTE,
             crate::theme::Kind::Midnight => texts::theme::MIDNIGHT_NOTE,
@@ -1184,7 +1161,8 @@ pub fn theme(cx: &Ctx) -> Frame {
         }
         out.push(Hit { rect: Rect::new(x, y, w, h), action: Action::Theme(*kind) });
     }
-    let grid_bottom = top + 2.0 * (h + gap) - gap;
+    let rows = kinds.len().div_ceil(2);
+    let grid_bottom = top + rows as f32 * (h + gap) - gap;
 
     // The colours the accent can take, in place of the theme's own.
     let label = widgets::section(&mut c, t, f, grid_bottom + m.dp(18.0), l.pick(texts::theme::ACCENT));
@@ -1247,8 +1225,7 @@ pub fn theme(cx: &Ctx) -> Frame {
 pub fn quick_tool_shown(s: &State, tool: QuickTool) -> bool {
     let offered = match tool {
         QuickTool::Wlan => s.wlan.is_some(),
-        QuickTool::DualBoot => s.offers(Screen::Systems),
-        _ => true,
+        _ => s.offers(tool.screen()),
     };
     offered && !s.tools_hidden.iter().any(|hidden| hidden == tool.name())
 }
@@ -1260,10 +1237,26 @@ fn quick_tool_title(tool: QuickTool, l: Lang) -> &'static str {
         QuickTool::DualBoot => texts::page::DUAL_BOOT,
         QuickTool::Mount => texts::page::MOUNT,
         QuickTool::Decrypt => texts::page::DECRYPT,
+        QuickTool::Install => texts::page::INSTALL,
+        QuickTool::Backup => texts::page::BACKUP,
+        QuickTool::Restore => texts::page::RESTORE,
+        QuickTool::Reboot => texts::page::REBOOT,
+        QuickTool::Charge => texts::page::CHARGE,
+        QuickTool::Wipe => texts::page::WIPE,
+        QuickTool::Files => texts::page::FILES,
+        QuickTool::Modules => texts::page::MODULES,
+        QuickTool::DataApps => texts::dataapps::TITLE,
+        QuickTool::Terminal => texts::page::TERMINAL,
+        QuickTool::Relabel => texts::page::RELABEL,
+        QuickTool::Filesystems => texts::page::FILESYSTEMS,
+        QuickTool::Logs => texts::page::LOGS,
+        QuickTool::Output => texts::local::OUTPUT_TITLE,
+        QuickTool::Root => texts::root::TITLE,
+        QuickTool::Update => texts::page::UPDATE,
+        QuickTool::Theme => texts::page::APPEARANCE,
         QuickTool::Advanced => texts::page::ADVANCED,
         QuickTool::Settings => texts::page::SETTINGS,
-        QuickTool::Wipe => texts::page::WIPE,
-        QuickTool::DataApps => texts::dataapps::TITLE,
+        QuickTool::About => texts::page::ABOUT,
     })
 }
 
@@ -1274,20 +1267,37 @@ fn quick_tool_mark(tool: QuickTool) -> (Rgba, Icon) {
         QuickTool::DualBoot => (PURPLE, Icon::Systems),
         QuickTool::Mount => (SLATE, Icon::Mount),
         QuickTool::Decrypt => (ORANGE, Icon::Lock),
+        QuickTool::Install => (BLUE, Icon::Install),
+        QuickTool::Backup => (BLUE, Icon::Backup),
+        QuickTool::Restore => (GREEN, Icon::Restore),
+        QuickTool::Reboot => (ORANGE, Icon::Power),
+        QuickTool::Charge => (GREEN, Icon::Battery),
+        QuickTool::Wipe => (RED, Icon::Wipe),
+        QuickTool::Files => (BLUE, Icon::Folder),
+        QuickTool::Modules => (BLUE, Icon::Layers),
+        QuickTool::DataApps => (GREEN, Icon::Install),
+        QuickTool::Terminal => (SLATE, Icon::Terminal),
+        QuickTool::Relabel => (PURPLE, Icon::Shield),
+        QuickTool::Filesystems => (RED, Icon::Mount),
+        QuickTool::Logs => (ORANGE, Icon::Log),
+        QuickTool::Output => (SLATE, Icon::Terminal),
+        QuickTool::Root => (RED, Icon::Shield),
+        QuickTool::Update => (GREEN, Icon::Layers),
+        QuickTool::Theme => (PURPLE, Icon::Moon),
         QuickTool::Advanced => (SLATE, Icon::More),
         QuickTool::Settings => (SLATE, Icon::Gear),
-        QuickTool::Wipe => (RED, Icon::Wipe),
-        QuickTool::DataApps => (GREEN, Icon::Install),
+        QuickTool::About => (BLUE, Icon::Phone),
     }
 }
 
-/// The quick tools of the home page, each turned on or off: what is turned
-/// off stays off the card there.
+/// The quick tools of the home page, each turned on or off, in the order
+/// the settings keep and moved up or down by the arrows beside each switch.
 pub fn quick_tools_page(cx: &Ctx) -> Frame {
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
-    let mut c = page(cx);
+    let mut c = long_page(cx);
     let top = t.m.content_top;
-    let rows: Vec<Row> = QuickTool::ALL
+    let order = QuickTool::ordered(s);
+    let rows: Vec<Row> = order
         .iter()
         .map(|&tool| {
             let hidden = s.tools_hidden.iter().any(|name| name == tool.name());
@@ -1296,14 +1306,48 @@ pub fn quick_tools_page(cx: &Ctx) -> Frame {
         })
         .collect();
     let list = widgets::list(&mut c, t, f, top, &rows);
-    let y = widgets::footnote(&mut c, t, f, list.bottom, l.pick(texts::quick_tools::NOTE));
-    let actions: Vec<Action> = QuickTool::ALL.iter().map(|&tool| Action::Toggle(Switch::QuickTool(tool))).collect();
-    Frame::new(t, fit(c, t, y), hits(&list.rows, &actions), l.pick(texts::page::QUICK_TOOLS), top)
+    let mut out = Vec::new();
+    let m = &t.m;
+    let right = m.w as f32 - m.margin;
+    let switch_left = right - m.inner - m.switch_w;
+    let (aw, ah, stroke) = (m.dp(8.0), m.dp(9.0), m.dp(1.6));
+    let up_x = switch_left - m.dp(40.0);
+    let down_x = switch_left - m.dp(16.0);
+    let hit_w = m.dp(22.0);
+    for (i, (&tool, &rect)) in order.iter().zip(&list.rows).enumerate() {
+        let cy = rect.y + rect.h / 2.0;
+        let hit_h = m.dp(40.0).min(rect.h);
+        // The switch keeps the tap: the arrows beside it have hits of their own.
+        out.push(Hit {
+            rect: Rect::new(switch_left - m.dp(2.0), rect.y, m.switch_w + m.dp(4.0), rect.h),
+            action: Action::Toggle(Switch::QuickTool(tool)),
+        });
+        if i > 0 {
+            c.line(up_x - aw / 2.0, cy + ah / 2.0, up_x, cy - ah / 2.0, stroke, t.pal.updown);
+            c.line(up_x, cy - ah / 2.0, up_x + aw / 2.0, cy + ah / 2.0, stroke, t.pal.updown);
+            out.push(Hit {
+                rect: Rect::new(up_x - hit_w / 2.0, cy - hit_h / 2.0, hit_w, hit_h),
+                action: Action::MoveTool(tool, -1),
+            });
+        }
+        if i + 1 < order.len() {
+            c.line(down_x - aw / 2.0, cy - ah / 2.0, down_x, cy + ah / 2.0, stroke, t.pal.updown);
+            c.line(down_x, cy + ah / 2.0, down_x + aw / 2.0, cy - ah / 2.0, stroke, t.pal.updown);
+            out.push(Hit {
+                rect: Rect::new(down_x - hit_w / 2.0, cy - hit_h / 2.0, hit_w, hit_h),
+                action: Action::MoveTool(tool, 1),
+            });
+        }
+    }
+    let y = widgets::footnote(&mut c, t, f, list.bottom, l.pick(texts::quick_tools::ORDER_NOTE));
+    let y = widgets::footnote(&mut c, t, f, y, l.pick(texts::quick_tools::NOTE));
+    Frame::new(t, fit(c, t, y), out, l.pick(texts::page::QUICK_TOOLS), top)
 }
 
 /// What a theme is called in `l`.
 fn theme_name(l: Lang, kind: crate::theme::Kind) -> &'static str {
     l.pick(match kind {
+        crate::theme::Kind::Classic => texts::theme::ORIGINAL,
         crate::theme::Kind::Obsidian => texts::theme::OBSIDIAN,
         crate::theme::Kind::Graphite => texts::theme::GRAPHITE,
         crate::theme::Kind::Midnight => texts::theme::MIDNIGHT,

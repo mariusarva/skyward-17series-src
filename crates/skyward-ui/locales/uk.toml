@@ -612,6 +612,7 @@ remove = "Проведіть, щоб видалити"
 
 keep_lock = "Slide to keep it"
 [page]
+charge = "Charging"
 quick_tools = "Quick tools"
 wallpaper = "Шпалери"
 tools = "Інструменти"
@@ -1798,6 +1799,8 @@ none = "Вимкнено"
 other_root = "Спершу відновіть завантажувальний образ іншого root-менеджера; вони не можуть співіснувати."
 
 [theme]
+original = "Original"
+original_note = "The default before the themes arrived: light grey ground, white cards, blue accent."
 default = "Default"
 reset = "Restore default theme"
 obsidian = "Obsidian"
@@ -1837,5 +1840,6 @@ ask = "Uninstall {name}? Its data goes with it."
 waiting = "Reading the apps…"
 
 [quick_tools]
+order_note = "Use the arrows on the right to change the order, and tap a switch to choose whether it shows on the home page."
 note = "Turned off tools stay off the home page's card. Tap a switch to bring one back."
 empty = "All quick tools are hidden. Turn them back on under Settings, Quick tools."

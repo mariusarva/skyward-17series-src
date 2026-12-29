@@ -71,23 +71,55 @@ pub enum QuickTool {
     DualBoot,
     Mount,
     Decrypt,
+    Install,
+    Backup,
+    Restore,
+    Reboot,
+    Charge,
+    Wipe,
+    Files,
+    Modules,
+    DataApps,
+    Terminal,
+    Relabel,
+    Filesystems,
+    Logs,
+    Output,
+    Root,
+    Update,
+    Theme,
     Advanced,
     Settings,
-    Wipe,
-    DataApps,
+    About,
 }
 
 impl QuickTool {
-    /// Every tool, in the order the pages list them.
-    pub const ALL: [QuickTool; 8] = [
+    /// Every tool, in the order the pages list them at first.
+    pub const ALL: [QuickTool; 24] = [
         QuickTool::Wlan,
         QuickTool::DualBoot,
         QuickTool::Mount,
         QuickTool::Decrypt,
+        QuickTool::Install,
+        QuickTool::Backup,
+        QuickTool::Restore,
+        QuickTool::Reboot,
+        QuickTool::Charge,
+        QuickTool::Wipe,
+        QuickTool::Files,
+        QuickTool::Modules,
+        QuickTool::DataApps,
+        QuickTool::Terminal,
+        QuickTool::Relabel,
+        QuickTool::Filesystems,
+        QuickTool::Logs,
+        QuickTool::Output,
+        QuickTool::Root,
+        QuickTool::Update,
+        QuickTool::Theme,
         QuickTool::Advanced,
         QuickTool::Settings,
-        QuickTool::Wipe,
-        QuickTool::DataApps,
+        QuickTool::About,
     ];
 
     /// The name the settings keep it by.
@@ -97,16 +129,82 @@ impl QuickTool {
             QuickTool::DualBoot => "dual_boot",
             QuickTool::Mount => "mount",
             QuickTool::Decrypt => "decrypt",
+            QuickTool::Install => "install",
+            QuickTool::Backup => "backup",
+            QuickTool::Restore => "restore",
+            QuickTool::Reboot => "reboot",
+            QuickTool::Charge => "charge",
+            QuickTool::Wipe => "wipe",
+            QuickTool::Files => "files",
+            QuickTool::Modules => "modules",
+            QuickTool::DataApps => "dataapps",
+            QuickTool::Terminal => "terminal",
+            QuickTool::Relabel => "relabel",
+            QuickTool::Filesystems => "filesystems",
+            QuickTool::Logs => "logs",
+            QuickTool::Output => "output",
+            QuickTool::Root => "root",
+            QuickTool::Update => "update",
+            QuickTool::Theme => "theme",
             QuickTool::Advanced => "advanced",
             QuickTool::Settings => "settings",
-            QuickTool::Wipe => "wipe",
-            QuickTool::DataApps => "dataapps",
+            QuickTool::About => "about",
+        }
+    }
+
+    /// The page the tool opens.
+    pub fn screen(self) -> Screen {
+        match self {
+            QuickTool::Wlan => Screen::Wlan,
+            QuickTool::DualBoot => Screen::Systems,
+            QuickTool::Mount => Screen::Mount,
+            QuickTool::Decrypt => Screen::Decrypt,
+            QuickTool::Install => Screen::Install,
+            QuickTool::Backup => Screen::Backup,
+            QuickTool::Restore => Screen::Restore,
+            QuickTool::Reboot => Screen::Reboot,
+            QuickTool::Charge => Screen::Charge,
+            QuickTool::Wipe => Screen::Wipe,
+            QuickTool::Files => Screen::Files,
+            QuickTool::Modules => Screen::Modules,
+            QuickTool::DataApps => Screen::DataApps,
+            QuickTool::Terminal => Screen::Terminal,
+            QuickTool::Relabel => Screen::Relabel,
+            QuickTool::Filesystems => Screen::Filesystems,
+            QuickTool::Logs => Screen::Logs,
+            QuickTool::Output => Screen::Output,
+            QuickTool::Root => Screen::Root,
+            QuickTool::Update => Screen::Update,
+            QuickTool::Theme => Screen::Theme,
+            QuickTool::Advanced => Screen::Advanced,
+            QuickTool::Settings => Screen::Settings,
+            QuickTool::About => Screen::About,
         }
     }
 
     /// The tool a settings file names, where it names one this build has.
     pub fn named(name: &str) -> Option<QuickTool> {
         QuickTool::ALL.into_iter().find(|tool| tool.name() == name)
+    }
+
+    /// Every tool in the order the state keeps: the names it holds first,
+    /// each once and skipping any this build does not have, then the rest
+    /// in [`QuickTool::ALL`] order, so none is ever lost.
+    pub fn ordered(s: &State) -> Vec<QuickTool> {
+        let mut out = Vec::with_capacity(QuickTool::ALL.len());
+        for name in &s.tools_order {
+            if let Some(tool) = QuickTool::named(name)
+                && !out.contains(&tool)
+            {
+                out.push(tool);
+            }
+        }
+        for tool in QuickTool::ALL {
+            if !out.contains(&tool) {
+                out.push(tool);
+            }
+        }
+        out
     }
 }
 
@@ -136,6 +234,10 @@ pub struct State {
     /// [`QuickTool::name`] gives them: they stay off the home page's card.
     /// Empty shows them all.
     pub tools_hidden: Vec<String>,
+    /// The quick tools in the order the home page and the quick tools page
+    /// show them, by the name [`QuickTool::name`] gives them. Empty keeps
+    /// the order of [`QuickTool::ALL`].
+    pub tools_order: Vec<String>,
     /// The screen's brightness, as a share of the panel's normal maximum.
     pub brightness: f32,
     /// How long the screen stays on with nothing touched, by its place in
@@ -478,13 +580,14 @@ impl Default for State {
             lang: Lang::Hans,
             language_chosen: false,
             dark: false,
-            theme: crate::theme::Kind::Obsidian,
+            theme: crate::theme::Kind::default(),
             follow_system: false,
             system_dark: None,
             accent: crate::theme::Accent::Theme,
             night_theme: false,
             wallpaper: 0,
             tools_hidden: Vec::new(),
+            tools_order: Vec::new(),
             brightness: START_BRIGHTNESS,
             // Two minutes.
             screen_off: 3,

@@ -106,6 +106,17 @@ impl App {
                     self.refresh();
                 }
             }
+            Action::MoveTool(tool, step) => {
+                let mut order = QuickTool::ordered(&self.state);
+                if let Some(at) = order.iter().position(|t| *t == tool) {
+                    let to = at as isize + step as isize;
+                    if to >= 0 && (to as usize) < order.len() {
+                        order.swap(at, to as usize);
+                        self.state.tools_order = order.iter().map(|t| t.name().to_string()).collect();
+                        self.refresh();
+                    }
+                }
+            }
             Action::Wallpaper(which) => {
                 if self.state.wallpaper != which {
                     self.state.wallpaper = which.min(3);
@@ -1601,18 +1612,22 @@ mod quick_tools_tests {
         app.state.wlan = Some(Wlan::default());
         app.state.dual_boot = true;
         app.refresh();
+        assert_eq!(QuickTool::ALL.len(), 24);
+        assert_eq!(QuickTool::ALL[0], QuickTool::Wlan);
         let shown = home_opens(&mut app, &f, &i);
-        for screen in [
-            Screen::Wlan,
-            Screen::Systems,
-            Screen::Mount,
-            Screen::Decrypt,
-            Screen::Advanced,
-            Screen::Settings,
-            Screen::Wipe,
-            Screen::DataApps,
-        ] {
-            assert!(shown.contains(&screen), "{screen:?} is on the home page's card");
+        for tool in QuickTool::ALL {
+            // These also have a card or a row of their own on the home page.
+            let elsewhere = matches!(
+                tool,
+                QuickTool::Install | QuickTool::Backup | QuickTool::Restore | QuickTool::Reboot | QuickTool::About
+            );
+            if !elsewhere {
+                assert_eq!(
+                    shown.iter().filter(|screen| **screen == tool.screen()).count(),
+                    1,
+                    "{tool:?} is on the home page's card"
+                );
+            }
         }
         app.state.tools_hidden = vec!["wipe".to_string(), "wlan".to_string()];
         app.refresh();
@@ -1628,10 +1643,112 @@ mod quick_tools_tests {
         app.state.tools_hidden = QuickTool::ALL.iter().map(|tool| tool.name().to_string()).collect();
         app.refresh();
         let shown = home_opens(&mut app, &f, &i);
-        for screen in [Screen::Wlan, Screen::Mount, Screen::Decrypt, Screen::Advanced, Screen::Settings, Screen::Wipe, Screen::DataApps] {
-            assert!(!shown.contains(&screen), "{screen:?} is turned off");
+        for tool in QuickTool::ALL {
+            let elsewhere = matches!(
+                tool,
+                QuickTool::Install | QuickTool::Backup | QuickTool::Restore | QuickTool::Reboot | QuickTool::About
+            );
+            if !elsewhere {
+                assert!(!shown.contains(&tool.screen()), "{tool:?} is turned off");
+            }
         }
         assert!(shown.contains(&Screen::Backup), "the action cards stay");
+    }
+
+    #[test]
+    fn the_order_of_the_tools_tolerates_unknown_duplicate_and_missing_names() {
+        let mut state = State::default();
+        assert_eq!(QuickTool::ordered(&state), QuickTool::ALL.to_vec());
+        state.tools_order = vec!["about".into(), "nope".into(), "about".into(), "wlan".into()];
+        let order = QuickTool::ordered(&state);
+        assert_eq!(order.len(), QuickTool::ALL.len(), "no tool is lost");
+        assert_eq!(&order[..2], &[QuickTool::About, QuickTool::Wlan]);
+        assert_eq!(order[2], QuickTool::DualBoot, "the rest stay in their own order");
+        for tool in QuickTool::ALL {
+            assert_eq!(order.iter().filter(|t| **t == tool).count(), 1, "{tool:?} once");
+        }
+    }
+
+    #[test]
+    fn the_arrows_move_a_tool_one_place_and_stop_at_the_ends() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::QuickTools, W, H, PPD);
+        let first = QuickTool::ALL[0];
+        let second = QuickTool::ALL[1];
+        let last = QuickTool::ALL[23];
+        {
+            let hits = &app.frame(&f, &i).hits;
+            assert!(!hits.iter().any(|h| h.action == Action::MoveTool(first, -1)), "the first row has no up arrow");
+            assert!(!hits.iter().any(|h| h.action == Action::MoveTool(last, 1)), "the last row has no down arrow");
+        }
+        assert!(app.act(Action::MoveTool(first, -1), 0).is_empty());
+        assert!(app.state.tools_order.is_empty(), "the first row stays first");
+        assert!(app.act(Action::MoveTool(last, 1), 0).is_empty());
+        assert!(app.state.tools_order.is_empty(), "the last row stays last");
+        tap(&mut app, &f, &i, Action::MoveTool(first, 1));
+        assert_eq!(&QuickTool::ordered(&app.state)[..2], &[second, first]);
+        assert_eq!(app.state.tools_order.len(), 24);
+        tap(&mut app, &f, &i, Action::MoveTool(first, -1));
+        assert_eq!(&QuickTool::ordered(&app.state)[..2], &[first, second], "and back up again");
+        let hits = &app.frame(&f, &i).hits;
+        let ups = hits.iter().filter(|h| matches!(h.action, Action::MoveTool(_, -1))).count();
+        let downs = hits.iter().filter(|h| matches!(h.action, Action::MoveTool(_, 1))).count();
+        assert_eq!(ups, 23, "the first row has no up arrow");
+        assert_eq!(downs, 23, "the last row has no down arrow");
+        let switches: Vec<crate::geom::Rect> = hits
+            .iter()
+            .filter(|h| matches!(h.action, Action::Toggle(Switch::QuickTool(_))))
+            .map(|h| h.rect)
+            .collect();
+        assert_eq!(switches.len(), 24);
+        for hit in hits.iter().filter(|h| matches!(h.action, Action::MoveTool(..))) {
+            for sw in &switches {
+                let (r, s2) = (hit.rect, *sw);
+                let overlap = r.x < s2.x + s2.w && s2.x < r.x + r.w && r.y < s2.y + s2.h && s2.y < r.y + r.h;
+                assert!(!overlap, "the arrows and the switch do not share a tap");
+            }
+        }
+    }
+
+    #[test]
+    fn the_order_is_kept_in_the_settings_file_and_unknown_names_dropped() {
+        let mut state = State::default();
+        state.tools_order = vec!["about".to_string(), "wipe".to_string()];
+        let kept = Settings::of(&state);
+        assert_eq!(kept.tools_order, vec!["about".to_string(), "wipe".to_string()]);
+        let text = kept.text();
+        let back = Settings::read(&text).expect("the settings read back");
+        let mut into = State::default();
+        back.apply(&mut into);
+        assert_eq!(into.tools_order, vec!["about".to_string(), "wipe".to_string()]);
+        // A file written before the tools could be ordered keeps the own order.
+        let old = Settings::read("{}").expect("an empty file is the defaults");
+        let mut into = State::default();
+        old.apply(&mut into);
+        assert!(into.tools_order.is_empty());
+        // A name this build does not have is left out.
+        let odd = Settings {
+            tools_order: vec!["wipe".to_string(), "nope".to_string(), "about".to_string()],
+            ..Settings::default()
+        };
+        let mut into = State::default();
+        odd.apply(&mut into);
+        assert_eq!(into.tools_order, vec!["wipe".to_string(), "about".to_string()]);
+    }
+
+    #[test]
+    fn a_hidden_tool_keeps_its_place_in_the_order() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.state.tools_order = vec!["about".into(), "mount".into()];
+        app.state.tools_hidden = vec!["mount".into()];
+        app.refresh();
+        let order = QuickTool::ordered(&app.state);
+        assert_eq!(&order[..2], &[QuickTool::About, QuickTool::Mount]);
+        let shown = home_opens(&mut app, &f, &i);
+        assert!(!shown.contains(&Screen::Mount), "a hidden tool stays off the card");
+        let pos = |screen: Screen| shown.iter().position(|s| *s == screen).unwrap_or(usize::MAX);
+        assert!(pos(Screen::About) < pos(Screen::Settings), "the order holds with one hidden");
     }
 
     #[test]
@@ -1680,25 +1797,50 @@ mod quick_tools_tests {
     }
 
     #[test]
-    fn the_default_theme_is_obsidian_and_one_tap_brings_it_back() {
-        assert_eq!(crate::theme::Kind::default(), crate::theme::Kind::Obsidian);
-        assert_eq!(crate::theme::Kind::ALL[0], crate::theme::Kind::Obsidian);
-        assert_eq!(State::default().theme, crate::theme::Kind::Obsidian);
+    fn the_default_theme_is_the_original_one_and_one_tap_brings_it_back() {
+        use crate::theme::Kind;
+        assert_eq!(Kind::default(), Kind::Classic);
+        assert_eq!(Kind::ALL[0], Kind::Classic);
+        assert_eq!(Kind::ALL.len(), 5);
+        assert_eq!(State::default().theme, Kind::Classic);
+        assert!(!Kind::Classic.dark());
+        assert_eq!(Kind::Classic.palette().accent, crate::color::Rgba::rgb(74, 128, 247));
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Theme, W, H, PPD);
-        let restore = Action::Theme(crate::theme::Kind::default());
+        let restore = Action::Theme(Kind::default());
         let rows = app.frame(&f, &i).hits.iter().filter(|hit| hit.action == restore).count();
         assert!(rows >= 2, "the default card and the restore row both lead back to it");
-        tap(&mut app, &f, &i, Action::Theme(crate::theme::Kind::Midnight));
+        tap(&mut app, &f, &i, Action::Theme(Kind::Midnight));
         tap(&mut app, &f, &i, Action::Accent(crate::theme::Accent::Purple));
         app.state.follow_system = true;
         app.state.night_theme = true;
-        assert_eq!(app.state.theme, crate::theme::Kind::Midnight);
+        assert_eq!(app.state.theme, Kind::Midnight);
         tap(&mut app, &f, &i, restore);
-        assert_eq!(app.state.theme, crate::theme::Kind::Obsidian);
+        assert_eq!(app.state.theme, Kind::Classic);
         assert_eq!(app.state.accent, crate::theme::Accent::Theme);
         assert!(!app.state.follow_system);
         assert!(!app.state.night_theme);
-        assert!(app.state.dark);
+        assert!(!app.state.dark);
+    }
+
+    #[test]
+    fn the_theme_page_shows_all_five_cards_and_the_restore_row() {
+        use crate::theme::Kind;
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Theme, W, H, PPD);
+        let hits = &app.frame(&f, &i).hits;
+        for kind in Kind::ALL {
+            let want = if kind == Kind::default() { 2 } else { 1 };
+            assert_eq!(
+                hits.iter().filter(|hit| hit.action == Action::Theme(kind)).count(),
+                want,
+                "{kind:?} has its card"
+            );
+        }
+        assert_eq!(
+            hits.iter().filter(|hit| hit.action == Action::Theme(Kind::default())).count(),
+            2,
+            "the default card and the restore row both lead back to it"
+        );
     }
 }

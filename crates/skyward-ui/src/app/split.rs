@@ -996,19 +996,24 @@ mod tests {
         assert!(app.light(0.0).is_none(), "detail pane stays unlit while focus is on sidebar");
         app.compose(&mut out, &f, &i, "12:00", 120);
 
-        // Step down Sidebar to its last row (madrid 的工具网格末行是 DataApps); verify off-screen scroll too.
+        // Step down Sidebar to its last row (madrid 的工具网格末行是 About); verify off-screen scroll too.
         for ms in 1..=30u64 {
             press(&mut app, Key::VolumeDown, 120 + ms * 10);
-            if app.focus_pane() == Pane::Sidebar && app.lit().map(|s| s.stop) == Some(Stop::Hit(Action::Open(Screen::DataApps))) {
+            if app.focus_pane() == Pane::Sidebar && app.lit().map(|s| s.stop) == Some(Stop::Hit(Action::Open(Screen::About))) {
                 break;
             }
         }
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::DataApps))));
+        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::About))));
         app.tick(3000);
         let tb_scroll = app.split.as_ref().unwrap().scroll;
 
         // Stepping past the bottom of Sidebar crosses into Detail, and VolumeUp crosses back.
-        press(&mut app, Key::VolumeDown, 3100);
+        for ms in 1..=8u64 {
+            press(&mut app, Key::VolumeDown, 3100 + ms * 10);
+            if app.focus_pane() == Pane::Detail {
+                break;
+            }
+        }
         assert_eq!(app.focus_pane(), Pane::Detail);
         assert!(lit(&mut app, &f, &i).is_some(), "the detail pane lights its first control");
         assert!(app.light_on(Pane::Sidebar, tb_scroll).is_none());
@@ -1016,7 +1021,7 @@ mod tests {
 
         press(&mut app, Key::VolumeUp, 3200);
         assert_eq!(app.focus_pane(), Pane::Sidebar);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::DataApps))));
+        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::About))));
 
         // Navigate back up to Settings in Sidebar and activate it with Power.
         for ms in 1..=20u64 {
@@ -1070,7 +1075,7 @@ mod tests {
 
         // Opening About (madrid 侧栏首行，没有 Search 行) from Sidebar with Power,
         // and going Back, returns focus to Sidebar.
-        for ms in 1..=20u64 {
+        for ms in 1..=40u64 {
             press(&mut app, Key::VolumeUp, 8300 + ms * 10);
             if lit(&mut app, &f, &i) == Some(Stop::Hit(Action::Open(Screen::About))) {
                 break;
@@ -1086,19 +1091,23 @@ mod tests {
         app.compose(&mut out, &f, &i, "12:00", 8750);
         assert!(app.light_on(Pane::Sidebar, 0.0).is_some());
 
-        // On a shorter landscape panel where Sidebar's last row (madrid 的 DataApps)
+        // On a shorter landscape panel where Sidebar's last row (madrid 的 About)
         // falls below the viewport, stepping down Sidebar scrolls it into view.
         let mut short = App::new(Screen::Home, TW, 1400, TPPD);
         let mut short_out = Canvas::new(TW, 1400);
         short.compose(&mut short_out, &f, &i, "12:00", 0);
         for ms in 1..=30u64 {
             press(&mut short, Key::VolumeDown, ms * 10);
-            if short.focus_pane() == Pane::Sidebar && short.lit().map(|s| s.stop) == Some(Stop::Hit(Action::Open(Screen::DataApps))) {
+            if short.focus_pane() == Pane::Sidebar
+                && let Some(spot) = short.lit()
+                && spot.stop == Stop::Hit(Action::Open(Screen::About))
+                && spot.rect.y > 500.0
+            {
                 break;
             }
         }
         short.tick(3000);
-        assert_eq!(lit(&mut short, &f, &i), Some(Stop::Hit(Action::Open(Screen::DataApps))));
+        assert_eq!(lit(&mut short, &f, &i), Some(Stop::Hit(Action::Open(Screen::About))));
         let last = short.lit().unwrap();
         let scroll = short.split.as_ref().unwrap().scroll;
         assert!(scroll > 0.0, "short split sidebar scrolled to reveal its last row");

@@ -597,6 +597,7 @@ remove = "滑動以刪除"
 
 keep_lock = "滑動以開啟"
 [page]
+charge = "Charging"
 quick_tools = "Quick tools"
 wallpaper = "壁紙"
 tools = "快捷工具"
@@ -1756,6 +1757,8 @@ none = "關閉"
 other_root = "請先恢復另一個 Root 的原廠 boot，兩者不能共存。"
 
 [theme]
+original = "Original"
+original_note = "The default before the themes arrived: light grey ground, white cards, blue accent."
 default = "Default"
 reset = "Restore default theme"
 obsidian = "曜石"
@@ -1795,5 +1798,6 @@ ask = "解除安裝「{name}」？它的資料一併刪除。"
 waiting = "正在讀取應用程式…"
 
 [quick_tools]
+order_note = "Use the arrows on the right to change the order, and tap a switch to choose whether it shows on the home page."
 note = "Turned off tools stay off the home page's card. Tap a switch to bring one back."
 empty = "All quick tools are hidden. Turn them back on under Settings, Quick tools."

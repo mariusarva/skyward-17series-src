@@ -348,6 +348,9 @@ pub enum Action {
     Nothing,
     /// Draw the pages in this theme.
     Theme(crate::theme::Kind),
+    /// Move a quick tool up (-1) or down (+1) in the order the pages show
+    /// them.
+    MoveTool(crate::app::QuickTool, i8),
     /// The wallpaper behind the home page: 0 none, 1 ridge, 2 orbit, 3 dots.
     Wallpaper(u8),
     /// Draw the pages with this accent in place of the theme's own.
